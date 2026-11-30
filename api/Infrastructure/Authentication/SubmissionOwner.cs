@@ -4,17 +4,21 @@ using System.Security.Claims;
 namespace Probate.Api.Infrastructure.Authentication;
 
 /// <summary>
-/// The authoritative Keycloak user ID and optional deprecated username fallback.
-/// Username fallback is used only for rows whose CreatedByUserId is null.
+/// The caller's Keycloak user ID (owner key) and deprecated username.
+/// <see cref="LegacyUsername"/> is used only by <c>SubmissionUsernameOwner</c>.
 /// </summary>
 public sealed record SubmissionOwner
 {
     public string UserId { get; }
+
+    /// <summary>
+    /// DEPRECATED: test-data username fallback. Never authorizes a row that has a user ID.
+    /// Remove with <c>SubmissionUsernameOwner</c>.
+    /// </summary>
     public string? LegacyUsername { get; }
 
     /// <summary>
     /// Requires a user ID; preserves exact claim values without case folding or trimming.
-    /// The legacy username is optional and cannot authorize an owner-ID row.
     /// </summary>
     public SubmissionOwner(string ownerUserId, string? legacyUsername = null)
     {
@@ -25,8 +29,7 @@ public sealed record SubmissionOwner
 
     /// <summary>
     /// Reads sub, falling back to ASP.NET's mapped NameIdentifier claim.
-    /// A username alone never identifies an owner. The legacy username fallback will be removed
-    /// after legacy rows have been claimed and CreatedBy has been retired.
+    /// A username alone never identifies an owner.
     /// </summary>
     public static SubmissionOwner? FromPrincipal(ClaimsPrincipal principal)
     {

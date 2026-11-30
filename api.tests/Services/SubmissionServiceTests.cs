@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Probate.Api.Infrastructure.Authentication;
+using Probate.Api.Infrastructure.Options;
 using Probate.Api.Services;
 using Probate.Db.Models;
 
@@ -56,7 +56,7 @@ public class SubmissionServiceTests
     }
 
     [Fact]
-    public async Task DeleteSubmissionAsync_SetsDeletedAt_AndIsIdempotent()
+    public async Task DeleteSubmissionAsync_SetsDeletedAt_ThenNotFound()
     {
         await using var db = CreateDbContext();
         var submission = CreateSubmission();
@@ -65,11 +65,11 @@ public class SubmissionServiceTests
         var service = CreateService(db);
 
         await service.DeleteSubmissionAsync(submission.PublicId, Owner);
-        var firstDeletedAt = (await db.Submissions.SingleAsync()).DeletedAt;
-        await service.DeleteSubmissionAsync(submission.PublicId, Owner);
 
-        Assert.NotNull(firstDeletedAt);
-        Assert.Equal(firstDeletedAt, (await db.Submissions.SingleAsync()).DeletedAt);
+        Assert.NotNull((await db.Submissions.SingleAsync()).DeletedAt);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            service.DeleteSubmissionAsync(submission.PublicId, Owner)
+        );
     }
 
     [Fact]
@@ -83,6 +83,82 @@ public class SubmissionServiceTests
         );
     }
 
+    [Fact]
+    public async Task UserId_IsOnlyOwnerKey_UsernameNeverMatchesClaimedRow()
+    {
+        await using var db = CreateDbContext();
+        var foreign = CreateSubmission();
+        foreign.CreatedByUserId = "other-id";
+        foreign.CreatedBy = Owner.LegacyUsername;
+        db.Submissions.Add(foreign);
+        await db.SaveChangesAsync();
+        var service = CreateService(db, transferFromUsername: true);
+
+        Assert.Empty(await service.GetSubmissionsByUserAsync(Owner));
+        Assert.Null(await service.GetSubmissionByIdAsync(foreign.PublicId, Owner));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            service.FinalizeSubmissionAsync(foreign.Id, Owner, "{}")
+        );
+        Assert.Equal("other-id", foreign.CreatedByUserId);
+    }
+
+    [Fact]
+    public async Task LegacyUsername_FlagOff_RowIsInvisible()
+    {
+        await using var db = CreateDbContext();
+        var legacy = CreateLegacySubmission();
+        db.Submissions.Add(legacy);
+        await db.SaveChangesAsync();
+        var service = CreateService(db, transferFromUsername: false);
+
+        Assert.Empty(await service.GetSubmissionsByUserAsync(Owner));
+        Assert.Null(await service.GetSubmissionByIdAsync(legacy.PublicId, Owner));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            service.FinalizeSubmissionAsync(legacy.Id, Owner, "{}")
+        );
+        Assert.Null(legacy.CreatedByUserId);
+    }
+
+    [Fact]
+    public async Task LegacyUsername_FlagOn_ReadAndDeleteDoNotClaim()
+    {
+        await using var db = CreateDbContext();
+        var legacy = CreateLegacySubmission();
+        db.Submissions.Add(legacy);
+        await db.SaveChangesAsync();
+        var service = CreateService(db, transferFromUsername: true);
+
+        Assert.Single(await service.GetSubmissionsByUserAsync(Owner));
+        Assert.NotNull(await service.GetSubmissionByIdAsync(legacy.PublicId, Owner));
+        await service.DeleteSubmissionAsync(legacy.PublicId, Owner);
+
+        var stored = await db.Submissions.SingleAsync();
+        Assert.NotNull(stored.DeletedAt);
+        Assert.Null(stored.CreatedByUserId);
+    }
+
+    [Fact]
+    public async Task LegacyUsername_FlagOn_SaveClaimsRowForUserId()
+    {
+        await using var db = CreateDbContext();
+        var legacy = CreateLegacySubmission();
+        db.Submissions.Add(legacy);
+        await db.SaveChangesAsync();
+        var service = CreateService(db, transferFromUsername: true);
+
+        await service.FinalizeSubmissionAsync(legacy.Id, Owner, "{}");
+
+        var stored = await db.Submissions.SingleAsync();
+        Assert.Equal(Owner.UserId, stored.CreatedByUserId);
+        Assert.Equal(Owner.LegacyUsername, stored.CreatedBy);
+        Assert.Null(
+            await service.GetSubmissionByIdAsync(
+                legacy.PublicId,
+                new SubmissionOwner("other-id", Owner.LegacyUsername)
+            )
+        );
+    }
+
     private static ProbateDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<ProbateDbContext>()
@@ -91,183 +167,37 @@ public class SubmissionServiceTests
         return new ProbateDbContext(options);
     }
 
-    private static SubmissionService CreateService(ProbateDbContext db) => new(db);
+    private static SubmissionService CreateService(
+        ProbateDbContext db,
+        bool transferFromUsername = false
+    ) => new(db, CreateUsernameOwner(db, transferFromUsername));
+
+    internal static SubmissionUsernameOwner CreateUsernameOwner(
+        ProbateDbContext db,
+        bool transferFromUsername
+    ) =>
+        new(
+            db,
+            Microsoft.Extensions.Options.Options.Create(
+                new SubmissionOwnershipOptions { TransferFromUsername = transferFromUsername }
+            )
+        );
 
     private static Submission CreateSubmission() =>
         new()
         {
             PublicId = Guid.NewGuid(),
             ApplicantName = string.Empty,
-            CreatedBy = "test-user",
+            CreatedByUserId = Owner.UserId,
             Status = "draft",
         };
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData(" ")]
-    [InlineData("TEST-USER")]
-    public async Task Listing_UsesExactUserIdOrNonblankUnclaimedLegacyUsername(
-        string? legacyUsername
-    )
-    {
-        await using var db = CreateDbContext();
-        var current = CreateSubmission();
-        current.CreatedByUserId = Owner.UserId;
-        current.CreatedBy = "old-username";
-        var legacy = CreateSubmission();
-        var foreignId = CreateSubmission();
-        foreignId.CreatedByUserId = "other-id";
-        var foreignName = CreateSubmission();
-        foreignName.CreatedBy = "other-name";
-        var deleted = CreateSubmission();
-        deleted.CreatedByUserId = Owner.UserId;
-        deleted.DeletedAt = DateTime.UtcNow;
-        var blank = CreateSubmission();
-        blank.CreatedBy = "";
-        var missing = CreateSubmission();
-        missing.CreatedBy = null;
-        db.Submissions.AddRange(current, legacy, foreignId, foreignName, deleted, blank, missing);
-        await db.SaveChangesAsync();
-
-        var rows = await CreateService(db)
-            .GetSubmissionsByUserAsync(new SubmissionOwner(Owner.UserId, legacyUsername));
-        Assert.Equal(current.PublicId, Assert.Single(rows).PublicId);
-        Assert.Null(legacy.CreatedByUserId);
-    }
-
-    [Fact]
-    public async Task Listing_ReturnsIdAndLegacyRows_ClaimsOnlyMatchingUnclaimedRows()
-    {
-        await using var db = CreateDbContext();
-        var current = CreateSubmission();
-        current.CreatedByUserId = Owner.UserId;
-        current.CreatedBy = "renamed";
-        var legacy = CreateSubmission();
-        var foreign = CreateSubmission();
-        foreign.CreatedByUserId = "other-id";
-        var blankId = CreateSubmission();
-        blankId.CreatedByUserId = "";
-        var foreignUsername = CreateSubmission();
-        foreignUsername.CreatedBy = "other-username";
-        var deleted = CreateSubmission();
-        deleted.DeletedAt = DateTime.UtcNow;
-        db.Submissions.AddRange(current, legacy, foreign, blankId, foreignUsername, deleted);
-        await db.SaveChangesAsync();
-
-        var rows = await CreateService(db).GetSubmissionsByUserAsync(Owner);
-        Assert.Equal(
-            new[] { current.PublicId, legacy.PublicId }.Order(),
-            rows.Select(s => s.PublicId).Order()
-        );
-        Assert.Equal(Owner.UserId, legacy.CreatedByUserId);
-        Assert.Equal("test-user", legacy.CreatedBy);
-        Assert.Equal("other-id", foreign.CreatedByUserId);
-        Assert.Null(deleted.CreatedByUserId);
-
-        var denied = await CreateService(db)
-            .GetSubmissionByIdAsync(legacy.PublicId, new SubmissionOwner("other-id", "test-user"));
-        Assert.Null(denied);
-        Assert.Equal(Owner.UserId, legacy.CreatedByUserId);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ConcurrentLegacyClaims_OnlyWinningIdCanProceed(bool sameUser)
-    {
-        var options = new DbContextOptionsBuilder<ProbateDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        var row = CreateSubmission();
-        await using (var seed = new ProbateDbContext(options))
+    private static Submission CreateLegacySubmission() =>
+        new()
         {
-            seed.Submissions.Add(row);
-            await seed.SaveChangesAsync();
-        }
-        var pause = new PauseClaimInterceptor();
-        await using var first = new ProbateDbContext(
-            new DbContextOptionsBuilder<ProbateDbContext>(options).AddInterceptors(pause).Options
-        );
-        var pendingRead = CreateService(first).GetSubmissionByIdAsync(row.PublicId, Owner);
-        await pause.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var winningId = sameUser ? Owner.UserId : "winning-id";
-        try
-        {
-            await using var second = new ProbateDbContext(options);
-            Assert.NotNull(
-                await CreateService(second)
-                    .GetSubmissionByIdAsync(
-                        row.PublicId,
-                        new SubmissionOwner(winningId, Owner.LegacyUsername)
-                    )
-            );
-        }
-        finally
-        {
-            pause.Resume.TrySetResult();
-        }
-        var result = await pendingRead;
-        Assert.Equal(sameUser, result != null);
-        await using var stored = new ProbateDbContext(options);
-        var claimed = await stored.Submissions.SingleAsync();
-        Assert.Equal(winningId, claimed.CreatedByUserId);
-        Assert.Equal(Owner.LegacyUsername, claimed.CreatedBy);
-    }
-
-    [Fact]
-    public async Task ConcurrentListClaim_LoserListExcludesRowClaimedByAnotherId()
-    {
-        var options = new DbContextOptionsBuilder<ProbateDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        var row = CreateSubmission();
-        await using (var seed = new ProbateDbContext(options))
-        {
-            seed.Submissions.Add(row);
-            await seed.SaveChangesAsync();
-        }
-        var pause = new PauseClaimInterceptor();
-        await using var first = new ProbateDbContext(
-            new DbContextOptionsBuilder<ProbateDbContext>(options).AddInterceptors(pause).Options
-        );
-        var pendingList = CreateService(first).GetSubmissionsByUserAsync(Owner);
-        await pause.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        try
-        {
-            await using var second = new ProbateDbContext(options);
-            Assert.Single(
-                await CreateService(second)
-                    .GetSubmissionsByUserAsync(
-                        new SubmissionOwner("winning-id", Owner.LegacyUsername)
-                    )
-            );
-        }
-        finally
-        {
-            pause.Resume.TrySetResult();
-        }
-        Assert.Empty(await pendingList);
-        await using var stored = new ProbateDbContext(options);
-        Assert.Equal("winning-id", (await stored.Submissions.SingleAsync()).CreatedByUserId);
-    }
-
-    internal sealed class PauseClaimInterceptor : SaveChangesInterceptor
-    {
-        public TaskCompletionSource Started { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Resume { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Started.TrySetResult();
-            await Resume.Task.WaitAsync(cancellationToken);
-            return result;
-        }
-    }
+            PublicId = Guid.NewGuid(),
+            ApplicantName = string.Empty,
+            CreatedBy = Owner.LegacyUsername,
+            Status = "draft",
+        };
 }

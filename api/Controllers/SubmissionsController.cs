@@ -36,7 +36,7 @@ namespace Probate.Api.Controllers
 
         /// <summary>
         /// Creates a draft submission record for the step-based wizard flow.
-        /// Stores only the authoritative user ID, never the deprecated username.
+        /// Stores only the user ID, never the deprecated username.
         /// </summary>
         [HttpPost("draft")]
         [ProducesResponseType(typeof(SubmissionResponseDto), StatusCodes.Status201Created)]
@@ -57,8 +57,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Reads and atomically claims an owned live submission by public ID.
-        /// Username fallback applies only to rows with a null authoritative user ID.
+        /// Reads an owned live submission by public ID.
         /// </summary>
         [HttpGet("{id}")]
         [SubmissionOwnership("id")]
@@ -80,7 +79,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Lists and claims live rows owned by user ID or the null-ID legacy fallback.
+        /// Lists the current user's live submissions.
         /// </summary>
         [HttpGet]
         [ProducesResponseType(
@@ -111,7 +110,6 @@ namespace Probate.Api.Controllers
         /// Compiles all step data into a full data model, stores it in the
         /// submission record, and marks the submission as ready to print.
         /// The submission remains editable.
-        /// Atomically claims legacy ownership before reading steps or writing submission data.
         /// </summary>
         [HttpPost("{id}/submit")]
         [SubmissionOwnership("id")]
@@ -146,7 +144,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Claims and soft deletes an owned row; preserves the deprecated legacy username.
+        /// Soft deletes an owned live submission.
         /// </summary>
         [HttpDelete("{id}")]
         [SubmissionOwnership("id")]

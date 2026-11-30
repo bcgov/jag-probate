@@ -21,7 +21,10 @@ namespace Probate.Api.Services
 
     public interface IStepDataService
     {
-        /// <summary>Atomically claims the owned parent before upserting a step; never writes a new legacy username.</summary>
+        /// <summary>
+        /// Upserts one step on an owned live submission (save path). A deprecated
+        /// username-only parent is claimed when <c>TransferFromUsername</c> is enabled.
+        /// </summary>
         Task<StepDataResponseDto> UpsertStepDataAsync(
             Guid submissionPublicId,
             SubmissionOwner owner,
@@ -29,7 +32,7 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         );
 
-        /// <summary>Reads and claims the live parent using its authoritative ID or null-ID legacy fallback.</summary>
+        /// <summary>Reads one step from an owned live submission (read path, no claim).</summary>
         Task<StepDataResponseDto?> GetStepDataAsync(
             Guid submissionPublicId,
             SubmissionOwner owner,
@@ -37,14 +40,14 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         );
 
-        /// <summary>Reads all steps after claiming the owned live parent.</summary>
+        /// <summary>Reads all steps from an owned live submission (read path, no claim).</summary>
         Task<IReadOnlyList<StepDataResponseDto>> GetAllStepDataAsync(
             Guid submissionPublicId,
             SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
 
-        /// <summary>Claims the owned live parent and compiles its steps; never reads another owner's data.</summary>
+        /// <summary>Compiles steps from an owned live submission (read path, no claim).</summary>
         Task<string> GetCompiledDataAsync(
             Guid submissionPublicId,
             SubmissionOwner owner,
@@ -62,14 +65,24 @@ namespace Probate.Api.Services
         );
     }
 
+    /// <remarks>
+    /// Parent lookups use the user ID first. The deprecated username fallback
+    /// (<see cref="ISubmissionUsernameOwner"/>) runs only when that finds nothing.
+    /// </remarks>
     public class StepDataService : IStepDataService
     {
         private readonly ProbateDbContext _db;
+        private readonly ISubmissionUsernameOwner _usernameOwner;
         private readonly ILogger<StepDataService> _logger;
 
-        public StepDataService(ProbateDbContext db, ILogger<StepDataService> logger)
+        public StepDataService(
+            ProbateDbContext db,
+            ISubmissionUsernameOwner usernameOwner,
+            ILogger<StepDataService> logger
+        )
         {
             _db = db;
+            _usernameOwner = usernameOwner;
             _logger = logger;
         }
 
@@ -81,12 +94,17 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await SubmissionOwnership.FindAndClaimAsync(
-                _db,
+            var submission = await _db.FindOwnedAsync(
                 owner,
                 s => s.PublicId == submissionPublicId,
                 cancellationToken
-            ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
+            )
+                ?? await _usernameOwner.ClaimAsync(
+                    owner,
+                    s => s.PublicId == submissionPublicId,
+                    cancellationToken
+                )
+                ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
             var existing = await _db.StepData.FirstOrDefaultAsync(
                 sd => sd.SubmissionId == submission.Id && sd.FormId == dto.FormId,
@@ -143,12 +161,7 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await SubmissionOwnership.FindAndClaimAsync(
-                _db,
-                owner,
-                s => s.PublicId == submissionPublicId,
-                cancellationToken
-            );
+            var submission = await FindForReadAsync(owner, submissionPublicId, cancellationToken);
 
             if (submission == null)
                 return null;
@@ -168,15 +181,8 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await SubmissionOwnership.FindAndClaimAsync(
-                _db,
-                owner,
-                s => s.PublicId == submissionPublicId,
-                cancellationToken
-            );
-
-            if (submission == null)
-                throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
+            var submission = await FindForReadAsync(owner, submissionPublicId, cancellationToken)
+                ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
             return await _db
                 .StepData.Where(sd => sd.SubmissionId == submission.Id)
@@ -188,7 +194,7 @@ namespace Probate.Api.Services
         /// <summary>
         /// Merges all step data rows into a single JSON object.
         /// Each step's data is merged at the top level (flat merge, last-write-wins by step order).
-        /// Claims legacy ownership atomically before reading the parent's steps.
+        /// Read path, no claim.
         /// </summary>
         public async Task<string> GetCompiledDataAsync(
             Guid submissionPublicId,
@@ -206,12 +212,8 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await SubmissionOwnership.FindAndClaimAsync(
-                _db,
-                owner,
-                s => s.PublicId == submissionPublicId,
-                cancellationToken
-            ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
+            var submission = await FindForReadAsync(owner, submissionPublicId, cancellationToken)
+                ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
             var stepDataRows = await _db
                 .StepData.Where(sd => sd.SubmissionId == submission.Id)
@@ -250,5 +252,21 @@ namespace Probate.Api.Services
                 compiled.ToString(Newtonsoft.Json.Formatting.None)
             );
         }
+
+        private async Task<Submission?> FindForReadAsync(
+            SubmissionOwner owner,
+            Guid submissionPublicId,
+            CancellationToken cancellationToken
+        ) =>
+            await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
+                cancellationToken
+            )
+            ?? await _usernameOwner.FindAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
+                cancellationToken
+            );
     }
 }

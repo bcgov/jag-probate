@@ -27,7 +27,6 @@ namespace Probate.Api.Controllers
         /// <summary>
         /// Upserts a single step's data for a submission.
         /// Used by auto-save and manual save — only touches the targeted step.
-        /// Claims the owned legacy parent before writing; user-ID ownership is authoritative.
         /// </summary>
         [HttpPut("{formId}")]
         [ProducesResponseType(typeof(StepDataResponseDto), StatusCodes.Status200OK)]
@@ -58,7 +57,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Claims the owned parent and reads one step; username fallback is limited to null owner IDs.
+        /// Reads one step from an owned submission.
         /// </summary>
         [HttpGet("{formId}")]
         [ProducesResponseType(typeof(StepDataResponseDto), StatusCodes.Status200OK)]
@@ -83,7 +82,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Claims the owned parent and reads its steps; no user ID is exposed in responses.
+        /// Reads all steps from an owned submission.
         /// </summary>
         [HttpGet]
         [ProducesResponseType(typeof(IReadOnlyList<StepDataResponseDto>), StatusCodes.Status200OK)]
@@ -110,7 +109,6 @@ namespace Probate.Api.Controllers
         /// <summary>
         /// Returns the compiled (merged) JSON data from all steps.
         /// Used for PDF generation and final submission review.
-        /// Claims legacy ownership atomically before reading the parent's data.
         /// </summary>
         [HttpGet("compiled")]
         [ProducesResponseType(typeof(string), StatusCodes.Status200OK)]

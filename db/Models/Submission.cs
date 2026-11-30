@@ -19,16 +19,15 @@ namespace Probate.Db.Models
         public string ApplicantName { get; set; }
 
         /// <summary>
-        /// Deprecated legacy username fallback, used only when CreatedByUserId is null.
-        /// New writes leave this null. Preserve existing values until all legacy rows
-        /// are claimed; the fallback and column are planned for a later removal.
+        /// DEPRECATED legacy username owner. Read only by <c>SubmissionUsernameOwner</c>
+        /// when <c>SubmissionOwnership:TransferFromUsername</c> is on (non-production).
+        /// New writes leave this null. Planned for removal.
         /// </summary>
         [MaxLength(100)]
         public string? CreatedBy { get; set; }
 
         /// <summary>
-        /// Authoritative Keycloak sub owner ID. Null only for unclaimed legacy rows.
-        /// New submissions populate only this owner field, never CreatedBy.
+        /// Keycloak sub owner ID. The only owner key. Null only on legacy test rows.
         /// </summary>
         [Column("created_by_user_id")]
         [MaxLength(255)]

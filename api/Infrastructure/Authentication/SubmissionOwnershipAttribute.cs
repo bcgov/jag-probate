@@ -24,18 +24,24 @@ public sealed class SubmissionOwnershipAttribute : TypeFilterAttribute
 public sealed class SubmissionOwnershipFilter : IAsyncActionFilter
 {
     private readonly ProbateDbContext _db;
+    private readonly ISubmissionUsernameOwner _usernameOwner;
     private readonly string _idParameter;
 
-    public SubmissionOwnershipFilter(ProbateDbContext db, string idParameter)
+    public SubmissionOwnershipFilter(
+        ProbateDbContext db,
+        ISubmissionUsernameOwner usernameOwner,
+        string idParameter
+    )
     {
         _db = db;
+        _usernameOwner = usernameOwner;
         _idParameter = idParameter;
     }
 
     /// <summary>
-    /// Requires an authoritative user ID on every submission/step endpoint.
-    /// An optional route ID is checked in SQL using the shared ownership predicate.
-    /// Actual reads and writes perform the guarded legacy claim in the service.
+    /// Requires a user ID on every submission/step endpoint. A route submission ID must
+    /// be owned by that user ID, or by the deprecated username when
+    /// <c>TransferFromUsername</c> is enabled.
     /// </summary>
     public async Task OnActionExecutionAsync(
         ActionExecutingContext context,
@@ -57,16 +63,17 @@ public sealed class SubmissionOwnershipFilter : IAsyncActionFilter
             return;
         }
 
+        var cancellationToken = context.HttpContext.RequestAborted;
         // Use the same response for missing and foreign submissions to avoid disclosing existence.
         if (
             !context.ActionArguments.TryGetValue(_idParameter, out var value)
             || value is not Guid publicId
-            || !await _db
-                .Submissions.Where(SubmissionOwnership.OwnedBy(owner))
-                .AnyAsync(
-                    s => s.PublicId == publicId && s.DeletedAt == null,
-                    context.HttpContext.RequestAborted
-                )
+            || !(
+                await _db
+                    .Submissions.OwnedBy(owner)
+                    .AnyAsync(s => s.PublicId == publicId, cancellationToken)
+                || await _usernameOwner.ExistsAsync(owner, publicId, cancellationToken)
+            )
         )
         {
             context.Result = new NotFoundObjectResult(new { message = "Submission not found." });
