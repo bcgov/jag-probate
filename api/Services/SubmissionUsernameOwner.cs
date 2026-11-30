@@ -54,6 +54,8 @@ public interface ISubmissionUsernameOwner
 
 public sealed class SubmissionUsernameOwner : ISubmissionUsernameOwner
 {
+    private const int MaxClaimAttempts = 5;
+
     private readonly ProbateDbContext _db;
     private readonly bool _enabled;
 
@@ -98,22 +100,35 @@ public sealed class SubmissionUsernameOwner : ISubmissionUsernameOwner
     )
     {
         var submission = await FindAsync(owner, selector, cancellationToken);
-        if (submission == null)
-            return null;
+        for (var attempt = 0; submission != null && attempt < MaxClaimAttempts; attempt++)
+        {
+            var candidateId = submission.Id;
+            // CreatedBy and CreatedByUserId are concurrency tokens, so the UPDATE only
+            // applies while the row is still unclaimed and owned by this username.
+            submission.CreatedByUserId = owner.UserId;
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                return submission;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                _db.Entry(submission).State = EntityState.Detached;
 
-        // CreatedBy and CreatedByUserId are concurrency tokens, so the UPDATE only
-        // applies while the row is still unclaimed and owned by this username.
-        submission.CreatedByUserId = owner.UserId;
-        try
-        {
-            await _db.SaveChangesAsync(cancellationToken);
-            return submission;
+                var alreadyClaimed = await _db.FindOwnedAsync(owner, selector, cancellationToken);
+                if (alreadyClaimed != null)
+                    return alreadyClaimed;
+
+                submission = await FindLegacyAfterAsync(
+                    owner,
+                    selector,
+                    candidateId,
+                    cancellationToken
+                );
+            }
         }
-        catch (DbUpdateConcurrencyException)
-        {
-            _db.Entry(submission).State = EntityState.Detached;
-            return await _db.FindOwnedAsync(owner, selector, cancellationToken);
-        }
+
+        return null;
     }
 
     // Never matches a row that already has a user ID, so it cannot bypass user-ID ownership.
@@ -125,5 +140,31 @@ public sealed class SubmissionUsernameOwner : ISubmissionUsernameOwner
         return _db.Submissions.Where(s =>
             s.CreatedByUserId == null && s.CreatedBy == username && s.DeletedAt == null
         );
+    }
+
+    private Task<Submission?> FindLegacyAfterAsync(
+        SubmissionOwner owner,
+        Expression<Func<Submission, bool>> selector,
+        int lastCandidateId,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = LegacyRows(owner);
+        if (rows == null)
+            return Task.FromResult<Submission?>(null);
+
+        var parameter = selector.Parameters[0];
+        var afterLastCandidate = Expression.GreaterThan(
+            Expression.Property(parameter, nameof(Submission.Id)),
+            Expression.Constant(lastCandidateId)
+        );
+        var combinedSelector = Expression.Lambda<Func<Submission, bool>>(
+            Expression.AndAlso(selector.Body, afterLastCandidate),
+            parameter
+        );
+
+        return rows.Where(combinedSelector)
+            .OrderBy(s => s.Id)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 }

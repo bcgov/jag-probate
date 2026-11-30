@@ -138,6 +138,31 @@ public class SubmissionServiceTests
     }
 
     [Fact]
+    public async Task List_IncludesLegacyRowClaimedBetweenLegacyAndUserIdQueries()
+    {
+        var options = new DbContextOptionsBuilder<ProbateDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var db = new ProbateDbContext(options);
+        var legacy = CreateLegacySubmission();
+        db.Submissions.Add(legacy);
+        await db.SaveChangesAsync();
+
+        var usernameOwner = CreateUsernameOwner(db, transferFromUsername: true);
+        var service = new SubmissionService(
+            db,
+            new ClaimDuringListUsernameOwner(usernameOwner, options, legacy.Id)
+        );
+
+        var submissions = await service.GetSubmissionsByUserAsync(Owner);
+
+        Assert.Single(submissions);
+        Assert.Equal(legacy.PublicId, submissions[0].PublicId);
+        db.ChangeTracker.Clear();
+        Assert.Equal(Owner.UserId, (await db.Submissions.SingleAsync()).CreatedByUserId);
+    }
+
+    [Fact]
     public async Task LegacyUsername_FlagOn_SaveClaimsRowForUserId()
     {
         await using var db = CreateDbContext();
@@ -200,4 +225,45 @@ public class SubmissionServiceTests
             CreatedBy = Owner.LegacyUsername,
             Status = "draft",
         };
+
+    private sealed class ClaimDuringListUsernameOwner(
+        ISubmissionUsernameOwner inner,
+        DbContextOptions<ProbateDbContext> options,
+        int submissionId
+    ) : ISubmissionUsernameOwner
+    {
+        public Task<bool> ExistsAsync(
+            SubmissionOwner owner,
+            Guid publicId,
+            CancellationToken cancellationToken = default
+        ) => inner.ExistsAsync(owner, publicId, cancellationToken);
+
+        public Task<Submission?> FindAsync(
+            SubmissionOwner owner,
+            System.Linq.Expressions.Expression<Func<Submission, bool>> selector,
+            CancellationToken cancellationToken = default
+        ) => inner.FindAsync(owner, selector, cancellationToken);
+
+        public async Task<IReadOnlyList<Submission>> ListAsync(
+            SubmissionOwner owner,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var submissions = await inner.ListAsync(owner, cancellationToken);
+            await using var competingDb = new ProbateDbContext(options);
+            var submission = await competingDb.Submissions.SingleAsync(
+                s => s.Id == submissionId,
+                cancellationToken
+            );
+            submission.CreatedByUserId = owner.UserId;
+            await competingDb.SaveChangesAsync(cancellationToken);
+            return submissions;
+        }
+
+        public Task<Submission?> ClaimAsync(
+            SubmissionOwner owner,
+            System.Linq.Expressions.Expression<Func<Submission, bool>> selector,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimAsync(owner, selector, cancellationToken);
+    }
 }

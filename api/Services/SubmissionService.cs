@@ -129,10 +129,14 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submissions = await _db.Submissions.OwnedBy(owner).ToListAsync(cancellationToken);
-            submissions.AddRange(await _usernameOwner.ListAsync(owner, cancellationToken));
+            var legacySubmissions = await _usernameOwner.ListAsync(owner, cancellationToken);
+            var userIdSubmissions = await _db
+                .Submissions.OwnedBy(owner)
+                .ToListAsync(cancellationToken);
 
-            return submissions
+            return legacySubmissions
+                .Concat(userIdSubmissions)
+                .DistinctBy(s => s.Id)
                 .OrderByDescending(s => s.CreatedAt)
                 .ThenBy(s => s.Id)
                 .Adapt<List<SubmissionResponseDto>>();
