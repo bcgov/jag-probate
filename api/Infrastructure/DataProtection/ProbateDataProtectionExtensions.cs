@@ -112,11 +112,12 @@ namespace Probate.Api.Infrastructure.DataProtection
 
             var keyManager = services.GetRequiredService<IKeyManager>();
             var revoked = 0;
-            foreach (var key in keyManager.GetAllKeys())
+            foreach (
+                var key in keyManager
+                    .GetAllKeys()
+                    .Where(key => !key.IsRevoked && unencryptedKeyIds.Contains(key.KeyId))
+            )
             {
-                if (key.IsRevoked || !unencryptedKeyIds.Contains(key.KeyId))
-                    continue;
-
                 keyManager.RevokeKey(
                     key.KeyId,
                     "Stored unencrypted before key encryption was enabled."
@@ -133,8 +134,10 @@ namespace Probate.Api.Infrastructure.DataProtection
         /// could decrypt captured cookies offline. Revocation rows are kept, and payloads protected by
         /// a deleted key are rejected because the key is no longer in the key ring.
         /// Call <see cref="RevokeUnencryptedKeys"/> first so the revocation record is persisted.
+        /// Safe to run from several replicas at once: rows already deleted by another replica are
+        /// skipped. Requires a relational EF Core provider.
         /// </summary>
-        /// <returns>The number of key rows deleted.</returns>
+        /// <returns>The number of key rows this call deleted.</returns>
         public static int DeleteUnencryptedKeys<TContext>(IServiceProvider services)
             where TContext : DbContext, IDataProtectionKeyContext
         {
@@ -142,16 +145,21 @@ namespace Probate.Api.Infrastructure.DataProtection
 
             using var scope = services.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<TContext>();
-            var unencryptedRows = context
-                .DataProtectionKeys.AsEnumerable()
+            var unencryptedIds = context
+                .DataProtectionKeys.AsNoTracking()
+                .Select(row => new { row.Id, row.Xml })
+                .AsEnumerable()
                 .Where(row => TryParse(row.Xml) is { } element && IsUnencryptedKey(element))
+                .Select(row => row.Id)
                 .ToList();
-            if (unencryptedRows.Count == 0)
+            if (unencryptedIds.Count == 0)
                 return 0;
 
-            context.DataProtectionKeys.RemoveRange(unencryptedRows);
-            context.SaveChanges();
-            return unencryptedRows.Count;
+            // A set-based delete has no rows-affected check, so a replica that loses the race
+            // deletes nothing instead of failing startup with DbUpdateConcurrencyException.
+            return context
+                .DataProtectionKeys.Where(row => unencryptedIds.Contains(row.Id))
+                .ExecuteDelete();
         }
 
         private static bool IsUnencryptedKey(XElement element) =>
