@@ -3,7 +3,9 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -100,14 +102,7 @@ namespace Probate.Api.Infrastructure.DataProtection
 
             var unencryptedKeyIds = repository
                 .GetAllElements()
-                .Where(element => element.Name.LocalName == "key")
-                .Where(element =>
-                    element
-                        .Descendants()
-                        .Any(descendant =>
-                            (string?)descendant.Attribute(RequiresEncryptionAttribute) == "true"
-                        )
-                )
+                .Where(IsUnencryptedKey)
                 .Select(element => (string?)element.Attribute("id"))
                 .Where(id => Guid.TryParse(id, out _))
                 .Select(id => Guid.Parse(id!))
@@ -130,6 +125,56 @@ namespace Probate.Api.Infrastructure.DataProtection
             }
 
             return revoked;
+        }
+
+        /// <summary>
+        /// Deletes persisted key rows whose secret is still stored unencrypted. Revocation alone
+        /// leaves the plaintext master key in the database, where a later database or backup leak
+        /// could decrypt captured cookies offline. Revocation rows are kept, and payloads protected by
+        /// a deleted key are rejected because the key is no longer in the key ring.
+        /// Call <see cref="RevokeUnencryptedKeys"/> first so the revocation record is persisted.
+        /// </summary>
+        /// <returns>The number of key rows deleted.</returns>
+        public static int DeleteUnencryptedKeys<TContext>(IServiceProvider services)
+            where TContext : DbContext, IDataProtectionKeyContext
+        {
+            _ = services.GetRequiredService<IOptions<DataProtectionOptions>>().Value;
+
+            using var scope = services.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<TContext>();
+            var unencryptedRows = context
+                .DataProtectionKeys.AsEnumerable()
+                .Where(row => TryParse(row.Xml) is { } element && IsUnencryptedKey(element))
+                .ToList();
+            if (unencryptedRows.Count == 0)
+                return 0;
+
+            context.DataProtectionKeys.RemoveRange(unencryptedRows);
+            context.SaveChanges();
+            return unencryptedRows.Count;
+        }
+
+        private static bool IsUnencryptedKey(XElement element) =>
+            element.Name.LocalName == "key"
+            && element
+                .Descendants()
+                .Any(descendant =>
+                    (string?)descendant.Attribute(RequiresEncryptionAttribute) == "true"
+                );
+
+        private static XElement? TryParse(string? xml)
+        {
+            if (string.IsNullOrWhiteSpace(xml))
+                return null;
+
+            try
+            {
+                return XElement.Parse(xml);
+            }
+            catch (System.Xml.XmlException)
+            {
+                return null;
+            }
         }
 
         private static bool IsValidEncryptionKey(string value)

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Probate.Api.Infrastructure.DataProtection;
 using Probate.Api.Services;
+using Probate.Db.Models;
 
 namespace Probate.Api
 {
@@ -27,14 +28,23 @@ namespace Probate.Api
                 await RunMigrationsAsync(host, logger);
 
                 // Fail fast on a wrong or missing encryption key instead of letting Data
-                // Protection silently replace unreadable keys, then revoke keys stored before
-                // encryption was enabled.
+                // Protection silently replace unreadable keys, then revoke and delete keys stored
+                // before encryption was enabled so no plaintext key material remains.
                 ProbateDataProtectionExtensions.ValidatePersistedKeys(host.Services);
                 var revoked = ProbateDataProtectionExtensions.RevokeUnencryptedKeys(host.Services);
                 if (revoked > 0)
                     logger.LogWarning(
                         "Revoked {Count} unencrypted Data Protection key(s); affected users must sign in again",
                         revoked
+                    );
+                var deleted =
+                    ProbateDataProtectionExtensions.DeleteUnencryptedKeys<ProbateDbContext>(
+                        host.Services
+                    );
+                if (deleted > 0)
+                    logger.LogWarning(
+                        "Deleted {Count} unencrypted Data Protection key row(s); revocation records were kept",
+                        deleted
                     );
 
                 logger.LogInformation("Starting web host");

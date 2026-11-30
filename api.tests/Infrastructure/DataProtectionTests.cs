@@ -59,7 +59,7 @@ public class DataProtectionTests
     }
 
     [Fact]
-    public void LegacyUnencryptedKeys_LoadWithNewProvider_ThenRevocationRejectsTheirPayloads()
+    public void LegacyUnencryptedKeys_LoadWithNewProvider_ThenRetirementRemovesPlaintextAndRejectsTheirPayloads()
     {
         var store = new InMemoryDatabaseRoot();
         var dbName = Guid.NewGuid().ToString();
@@ -75,7 +75,19 @@ public class DataProtectionTests
             Assert.Equal("ticket", upgraded.GetDataProtector("test").Unprotect(legacyPayload));
             Assert.Equal(1, ProbateDataProtectionExtensions.RevokeUnencryptedKeys(upgraded));
             Assert.Equal(0, ProbateDataProtectionExtensions.RevokeUnencryptedKeys(upgraded));
+            Assert.Equal(
+                1,
+                ProbateDataProtectionExtensions.DeleteUnencryptedKeys<ProbateDbContext>(upgraded)
+            );
+            Assert.Equal(
+                0,
+                ProbateDataProtectionExtensions.DeleteUnencryptedKeys<ProbateDbContext>(upgraded)
+            );
         }
+
+        var remaining = ReadStoredKeyXmlFrom(store, dbName);
+        Assert.All(remaining, xml => Assert.DoesNotContain("<masterKey", xml));
+        Assert.Contains(remaining, xml => xml.StartsWith("<revocation"));
 
         using var restarted = BuildProvider(KeyA, store, dbName);
         Assert.ThrowsAny<CryptographicException>(() =>
@@ -96,6 +108,10 @@ public class DataProtectionTests
         var payload = provider.GetDataProtector("test").Protect("ticket");
 
         Assert.Equal(0, ProbateDataProtectionExtensions.RevokeUnencryptedKeys(provider));
+        Assert.Equal(
+            0,
+            ProbateDataProtectionExtensions.DeleteUnencryptedKeys<ProbateDbContext>(provider)
+        );
         Assert.Equal("ticket", provider.GetDataProtector("test").Unprotect(payload));
     }
 
@@ -115,6 +131,11 @@ public class DataProtectionTests
             );
             Assert.Throws<OptionsValidationException>(() =>
                 ProbateDataProtectionExtensions.RevokeUnencryptedKeys(misconfigured)
+            );
+            Assert.Throws<OptionsValidationException>(() =>
+                ProbateDataProtectionExtensions.DeleteUnencryptedKeys<ProbateDbContext>(
+                    misconfigured
+                )
             );
         }
 
