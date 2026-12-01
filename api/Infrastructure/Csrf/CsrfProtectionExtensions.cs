@@ -16,7 +16,14 @@ namespace Probate.Api.Infrastructure.Csrf
         public const string RequestTokenHeaderName = "X-XSRF-TOKEN";
         public const string CookieName = "Probate.Antiforgery";
 
-        public static IServiceCollection AddProbateCsrfProtection(this IServiceCollection services)
+        /// <param name="isDevelopment">
+        /// Local dev runs over HTTP (Vite proxy), where a Secure-always cookie makes
+        /// antiforgery throw; Development uses SameAsRequest, all other envs Always.
+        /// </param>
+        public static IServiceCollection AddProbateCsrfProtection(
+            this IServiceCollection services,
+            bool isDevelopment = false
+        )
         {
             services.AddAntiforgery(options =>
             {
@@ -24,7 +31,9 @@ namespace Probate.Api.Infrastructure.Csrf
                 options.Cookie.Name = CookieName;
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SameSite = SameSiteMode.Strict;
-                options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                options.Cookie.SecurePolicy = isDevelopment
+                    ? CookieSecurePolicy.SameAsRequest
+                    : CookieSecurePolicy.Always;
             });
 
             return services;

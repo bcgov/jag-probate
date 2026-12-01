@@ -127,7 +127,7 @@ namespace Probate.Api
             // Add Authentication & Authorization
             services.AddProbateAuthentication(CurrentEnvironment, Configuration);
             services.AddAuthorization();
-            services.AddProbateCsrfProtection();
+            services.AddProbateCsrfProtection(CurrentEnvironment.IsDevelopment());
 
             services
                 .AddControllers(options => options.AddProbateCsrfFilters())

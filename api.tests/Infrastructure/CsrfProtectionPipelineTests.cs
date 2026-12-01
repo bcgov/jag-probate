@@ -300,7 +300,7 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
         return new CsrfToken(cookie.Split(';')[0], body!.RequestToken);
     }
 
-    private Task<HttpResponseMessage> SendAsync(
+    private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         string path,
         bool authenticated,
@@ -310,7 +310,7 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
         string user = TestAuthHandler.DefaultUser
     )
     {
-        var request = new HttpRequestMessage(method, path);
+        using var request = new HttpRequestMessage(method, path);
         if (authenticated)
             request.Headers.Add(TestAuthHandler.UserHeader, user);
         if (fetchSite != null)
@@ -323,7 +323,7 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
             request.Headers.Add(CsrfProtectionExtensions.RequestTokenHeaderName, token.RequestToken);
         }
 
-        return _client.SendAsync(request);
+        return await _client.SendAsync(request);
     }
 
     private sealed record CsrfToken(string Cookie, string RequestToken);

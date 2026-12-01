@@ -46,10 +46,10 @@ namespace Probate.Api.Infrastructure.Csrf
 
             _logger.LogWarning(
                 "Blocked cross-site {Method} {Path} (Sec-Fetch-Site: {SecFetchSite}, Origin: {Origin})",
-                context.Request.Method,
-                context.Request.Path,
-                context.Request.Headers["Sec-Fetch-Site"].ToString(),
-                context.Request.Headers.Origin.ToString()
+                SanitizeForLog(context.Request.Method),
+                SanitizeForLog(context.Request.Path.ToString()),
+                SanitizeForLog(context.Request.Headers["Sec-Fetch-Site"].ToString()),
+                SanitizeForLog(context.Request.Headers.Origin.ToString())
             );
 
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -101,5 +101,12 @@ namespace Probate.Api.Infrastructure.Csrf
         }
 
         private static string NormalizeOrigin(string origin) => origin.Trim().TrimEnd('/');
+
+        // Header values are attacker-controlled; strip line breaks to prevent log forging.
+        private static string SanitizeForLog(string value)
+        {
+            var clean = value.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            return clean.Length > 256 ? clean[..256] : clean;
+        }
     }
 }

@@ -28,7 +28,9 @@ class HttpService {
   private axiosInstance: AxiosInstance;
 
   constructor(baseURL: string) {
-    this.axiosInstance = axios.create({ baseURL });
+    // withXSRFToken: false stops Axios copying a readable XSRF-TOKEN cookie
+    // (settable by sibling subdomains) over the header we attach ourselves.
+    this.axiosInstance = axios.create({ baseURL, withXSRFToken: false });
 
     this.axiosInstance.interceptors.request.use((config) =>
       this.attachCsrfToken(config)

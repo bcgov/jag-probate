@@ -67,6 +67,7 @@ describe('HttpService CSRF handling', () => {
     await service.put('api/b', {});
     await other.delete('api/c');
 
+    expect(requests.every((r) => r.withXSRFToken === false)).toBe(true);
     const csrfCalls = requests.filter((r) => r.url === 'api/auth/csrf');
     expect(csrfCalls).toHaveLength(1);
     expect(sentToken(requests.find((r) => r.url === 'api/data')!)).toBeFalsy();
