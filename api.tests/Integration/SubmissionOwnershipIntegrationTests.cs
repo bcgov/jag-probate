@@ -131,9 +131,11 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Endpoints))]
-    public async Task LegacyRow_FlagOff_Returns404(string method, string suffix)
+    public async Task LegacyRow_BeforeListing_Returns404WithoutClaiming(
+        string method,
+        string suffix
+    )
     {
-        _transferFromUsername = false;
         using var response = await SendAsync(method, _legacyId, suffix);
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Null((await LoadAsync(_legacyId)).CreatedByUserId);
@@ -141,14 +143,17 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Endpoints))]
-    public async Task LegacyRow_FlagOn_OnlySavesClaimUserId(string method, string suffix)
+    public async Task LegacyRow_AfterListing_UsesUserIdOnly(string method, string suffix)
     {
+        using var listResponse = await Client.GetAsync("/api/submissions");
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        Assert.Equal("alice-id", (await LoadAsync(_legacyId)).CreatedByUserId);
+        SetIdentity("alice-id", "renamed-alice");
         using var response = await SendAsync(method, _legacyId, suffix);
         Assert.Equal(ExpectedSuccess(method), response.StatusCode);
 
-        var isSave = method is "PUT" or "POST";
         var stored = await LoadAsync(_legacyId);
-        Assert.Equal(isSave ? "alice-id" : null, stored.CreatedByUserId);
+        Assert.Equal("alice-id", stored.CreatedByUserId);
         Assert.Equal("alice", stored.CreatedBy);
     }
 
@@ -165,6 +170,13 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
             .Select(i => i["publicId"]!.ToObject<Guid>())
             .Order();
         Assert.Equal((transfer ? new[] { _aliceId, _legacyId } : new[] { _aliceId }).Order(), ids);
+        Assert.Equal(transfer ? "alice-id" : null, (await LoadAsync(_legacyId)).CreatedByUserId);
+        Assert.Equal("bob-id", (await LoadAsync(_bobId)).CreatedByUserId);
+        using var legacyResponse = await SendAsync("GET", _legacyId, "");
+        Assert.Equal(
+            transfer ? HttpStatusCode.OK : HttpStatusCode.NotFound,
+            legacyResponse.StatusCode
+        );
     }
 
     [Theory]

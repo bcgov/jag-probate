@@ -24,24 +24,17 @@ public sealed class SubmissionOwnershipAttribute : TypeFilterAttribute
 public sealed class SubmissionOwnershipFilter : IAsyncActionFilter
 {
     private readonly ProbateDbContext _db;
-    private readonly ISubmissionUsernameOwner _usernameOwner;
     private readonly string _idParameter;
 
-    public SubmissionOwnershipFilter(
-        ProbateDbContext db,
-        ISubmissionUsernameOwner usernameOwner,
-        string idParameter
-    )
+    public SubmissionOwnershipFilter(ProbateDbContext db, string idParameter)
     {
         _db = db;
-        _usernameOwner = usernameOwner;
         _idParameter = idParameter;
     }
 
     /// <summary>
     /// Requires a user ID on every submission/step endpoint. A route submission ID must
-    /// be owned by that user ID, or by the deprecated username when
-    /// <c>TransferFromUsername</c> is enabled.
+    /// be owned by that user ID.
     /// </summary>
     public async Task OnActionExecutionAsync(
         ActionExecutingContext context,
@@ -68,12 +61,9 @@ public sealed class SubmissionOwnershipFilter : IAsyncActionFilter
         if (
             !context.ActionArguments.TryGetValue(_idParameter, out var value)
             || value is not Guid publicId
-            || !(
-                await _db
-                    .Submissions.OwnedBy(owner)
-                    .AnyAsync(s => s.PublicId == publicId, cancellationToken)
-                || await _usernameOwner.ExistsAsync(owner, publicId, cancellationToken)
-            )
+            || !await _db
+                .Submissions.OwnedBy(owner)
+                .AnyAsync(s => s.PublicId == publicId, cancellationToken)
         )
         {
             context.Result = new NotFoundObjectResult(new { message = "Submission not found." });

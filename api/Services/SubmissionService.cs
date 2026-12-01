@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Mapster;
-using Microsoft.EntityFrameworkCore;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Models;
 using Probate.Db.Models;
@@ -15,8 +13,7 @@ namespace Probate.Api.Services
     public interface ISubmissionService
     {
         /// <summary>
-        /// Reads an owned live submission by user ID. Falls back to the deprecated
-        /// username (read only, no claim) when <c>TransferFromUsername</c> is enabled.
+        /// Reads a live submission owned by the caller's user ID.
         /// </summary>
         Task<SubmissionResponseDto?> GetSubmissionByIdAsync(
             Guid id,
@@ -25,8 +22,9 @@ namespace Probate.Api.Services
         );
 
         /// <summary>
-        /// Lists live submissions owned by user ID, plus deprecated username-only rows
-        /// (read only, no claim) when <c>TransferFromUsername</c> is enabled.
+        /// Lists live submissions owned by user ID. When <c>TransferFromUsername</c>
+        /// is enabled, claims deprecated username-only rows here before returning them.
+        /// This is the only username migration workflow; remove it once test data is migrated.
         /// </summary>
         Task<IReadOnlyList<SubmissionResponseDto>> GetSubmissionsByUserAsync(
             SubmissionOwner owner,
@@ -34,8 +32,7 @@ namespace Probate.Api.Services
         );
 
         /// <summary>
-        /// Soft deletes an owned live submission. Falls back to the deprecated username
-        /// (no claim) when <c>TransferFromUsername</c> is enabled.
+        /// Soft deletes a live submission owned by the caller's user ID.
         /// </summary>
         Task DeleteSubmissionAsync(
             Guid id,
@@ -55,8 +52,7 @@ namespace Probate.Api.Services
         /// Compiles all step data into the submission record and marks it as
         /// <see cref="SubmissionStatus.ReadyToPrint"/>. The submission stays
         /// editable; <c>LastFiledAt</c> is only set once the package is eFiled.
-        /// Save path: a deprecated username-only row is claimed (user ID set) when
-        /// <c>TransferFromUsername</c> is enabled.
+        /// Only the caller's user ID authorizes this write.
         /// </summary>
         Task<SubmissionResponseDto> FinalizeSubmissionAsync(
             int submissionId,
@@ -92,10 +88,8 @@ namespace Probate.Api.Services
     }
 
     /// <remarks>
-    /// Every lookup uses the user ID first. The deprecated username fallback runs only
-    /// when that lookup finds nothing: reads and deletes use
-    /// <see cref="ISubmissionUsernameOwner.FindAsync"/>; saves use
-    /// <see cref="ISubmissionUsernameOwner.ClaimAsync"/>.
+    /// All individual operations use user-ID ownership. Deprecated username migration
+    /// is confined to <see cref="GetSubmissionsByUserAsync"/>.
     /// </remarks>
     public class SubmissionService : ISubmissionService
     {
@@ -115,7 +109,7 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await FindForReadAsync(
+            var submission = await _db.FindOwnedAsync(
                 owner,
                 s => s.PublicId == id,
                 cancellationToken
@@ -129,14 +123,8 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var legacySubmissions = await _usernameOwner.ListAsync(owner, cancellationToken);
-            var userIdSubmissions = await _db
-                .Submissions.OwnedBy(owner)
-                .ToListAsync(cancellationToken);
-
-            return legacySubmissions
-                .Concat(userIdSubmissions)
-                .DistinctBy(s => s.Id)
+            var submissions = await _usernameOwner.ListAndClaimAsync(owner, cancellationToken);
+            return submissions
                 .OrderByDescending(s => s.CreatedAt)
                 .ThenBy(s => s.Id)
                 .Adapt<List<SubmissionResponseDto>>();
@@ -148,7 +136,7 @@ namespace Probate.Api.Services
             SubmissionOwner owner,
             CancellationToken cancellationToken = default
         ) =>
-            await FindForReadAsync(owner, s => s.Id == id, cancellationToken)
+            await _db.FindOwnedAsync(owner, s => s.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException($"Submission {id} not found.");
 
         /// <inheritdoc />
@@ -184,13 +172,7 @@ namespace Probate.Api.Services
                 owner,
                 s => s.Id == submissionId,
                 cancellationToken
-            )
-                ?? await _usernameOwner.ClaimAsync(
-                    owner,
-                    s => s.Id == submissionId,
-                    cancellationToken
-                )
-                ?? throw new KeyNotFoundException($"Submission {submissionId} not found.");
+            ) ?? throw new KeyNotFoundException($"Submission {submissionId} not found.");
 
             submission.SubmissionData = compiledData;
             submission.Status = SubmissionStatus.ReadyToPrint;
@@ -208,19 +190,14 @@ namespace Probate.Api.Services
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await FindForReadAsync(owner, s => s.PublicId == id, cancellationToken)
-                ?? throw new KeyNotFoundException($"Submission {id} not found.");
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == id,
+                cancellationToken
+            ) ?? throw new KeyNotFoundException($"Submission {id} not found.");
 
             submission.DeletedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
         }
-
-        private async Task<Submission?> FindForReadAsync(
-            SubmissionOwner owner,
-            Expression<Func<Submission, bool>> selector,
-            CancellationToken cancellationToken
-        ) =>
-            await _db.FindOwnedAsync(owner, selector, cancellationToken)
-            ?? await _usernameOwner.FindAsync(owner, selector, cancellationToken);
     }
 }

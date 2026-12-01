@@ -15,15 +15,17 @@ Submissions are owned by the Keycloak user ID (`sub`, or the mapped
 user ID return `401`. Foreign, missing, and soft-deleted submissions return `404`.
 New drafts store only the user ID.
 
-### Legacy username fallback (dev/test only)
+### Legacy username migration (dev/test only)
 
 Older test data is owned by username (`CreatedBy`) with no user ID. When
-`SubmissionOwnership:TransferFromUsername` is `true`, `SubmissionUsernameOwner`
-is tried only after the user-ID lookup finds nothing. It matches rows with no
-user ID and the caller's exact `preferred_username`.
+`SubmissionOwnership:TransferFromUsername` is `true`, listing previous activity
+(`GET /api/submissions`) retrieves live rows owned by user ID or by an exact
+`preferred_username` match with no user ID. `SubmissionUsernameOwner` claims all
+matching legacy rows in one guarded save before returning the collection.
 
-- Read and delete: use the legacy row but do not claim it.
-- Save (step upsert, submit): claim the row by setting `CreatedByUserId`.
+All individual reads, creates, saves, and deletes use user ID only. A legacy
+application must be claimed by listing previous activity before it can be opened
+or autosaved. No CRUD endpoint falls back to username or claims ownership.
 
 The flag defaults to `false` and must stay off in production. Remove
 `SubmissionUsernameOwner`, the option, and `SubmissionOwner.LegacyUsername`

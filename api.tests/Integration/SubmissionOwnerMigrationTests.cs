@@ -5,10 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Probate.Api.Infrastructure.Authentication;
-using Probate.Api.Models;
 using Probate.Api.Services;
 using Probate.Api.Tests.Services;
 using Probate.Db.Models;
@@ -73,7 +71,7 @@ public class SubmissionOwnerMigrationTests
     }
 
     [OwnershipPostgresFact]
-    public async Task StepUpsert_WhenFirstDuplicateIsClaimed_ClaimsNextLegacyRow()
+    public async Task List_WhenAnotherSubjectClaimsOneDuplicate_ClaimsRemainingRowsOnly()
     {
         await using var schema = await TestSchema.CreateAsync();
         int firstId;
@@ -94,61 +92,7 @@ public class SubmissionOwnerMigrationTests
         {
             await using var competingDb = schema.CreateContext();
             var first = await competingDb.Submissions.SingleAsync(
-                s => s.Id == firstId,
-                cancellationToken
-            );
-            first.CreatedByUserId = "bob-id";
-            await competingDb.SaveChangesAsync(cancellationToken);
-        });
-        await using var db = schema.CreateContext(interceptor);
-        var service = new StepDataService(
-            db,
-            SubmissionServiceTests.CreateUsernameOwner(db, transferFromUsername: true),
-            NullLogger<StepDataService>.Instance
-        );
-
-        var result = await service.UpsertStepDataAsync(
-            publicId,
-            new SubmissionOwner("alice-id", "alice"),
-            new UpsertStepDataDto { FormId = "form", Data = "{\"saved\":true}" }
-        );
-
-        Assert.Equal("form", result.FormId);
-        await using var verify = schema.CreateContext();
-        Assert.Equal(
-            "bob-id",
-            (await verify.Submissions.SingleAsync(s => s.Id == firstId)).CreatedByUserId
-        );
-        Assert.Equal(
-            "alice-id",
-            (await verify.Submissions.SingleAsync(s => s.Id == secondId)).CreatedByUserId
-        );
-        Assert.Equal(secondId, (await verify.StepData.SingleAsync()).SubmissionId);
-    }
-
-    [OwnershipPostgresFact]
-    public async Task Finalize_WhenExactRowIsClaimed_DoesNotClaimDuplicatePublicId()
-    {
-        await using var schema = await TestSchema.CreateAsync();
-        int firstId;
-        int secondId;
-        var publicId = Guid.NewGuid();
-        await using (var setup = schema.CreateContext())
-        {
-            await setup.Database.MigrateAsync();
-            var first = CreateLegacySubmission(publicId);
-            var second = CreateLegacySubmission(publicId);
-            setup.Submissions.AddRange(first, second);
-            await setup.SaveChangesAsync();
-            firstId = first.Id;
-            secondId = second.Id;
-        }
-
-        var interceptor = new CompetingClaimInterceptor(async cancellationToken =>
-        {
-            await using var competingDb = schema.CreateContext();
-            var first = await competingDb.Submissions.SingleAsync(
-                s => s.Id == firstId,
+                s => s.Id == secondId,
                 cancellationToken
             );
             first.CreatedByUserId = "bob-id";
@@ -160,16 +104,70 @@ public class SubmissionOwnerMigrationTests
             SubmissionServiceTests.CreateUsernameOwner(db, transferFromUsername: true)
         );
 
-        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
-            service.FinalizeSubmissionAsync(firstId, new SubmissionOwner("alice-id", "alice"), "{}")
+        var results = await service.GetSubmissionsByUserAsync(
+            new SubmissionOwner("alice-id", "alice")
         );
 
+        Assert.Single(results);
         await using var verify = schema.CreateContext();
         Assert.Equal(
-            "bob-id",
+            "alice-id",
             (await verify.Submissions.SingleAsync(s => s.Id == firstId)).CreatedByUserId
         );
-        Assert.Null((await verify.Submissions.SingleAsync(s => s.Id == secondId)).CreatedByUserId);
+        Assert.Equal(
+            "bob-id",
+            (await verify.Submissions.SingleAsync(s => s.Id == secondId)).CreatedByUserId
+        );
+    }
+
+    [OwnershipPostgresFact]
+    public async Task List_WhenSameSubjectClaimsOneRow_ReloadsAndClaimsRemainingRows()
+    {
+        await using var schema = await TestSchema.CreateAsync();
+        int firstId;
+        int secondId;
+        var publicId = Guid.NewGuid();
+        await using (var setup = schema.CreateContext())
+        {
+            await setup.Database.MigrateAsync();
+            var first = CreateLegacySubmission(publicId);
+            var second = CreateLegacySubmission(publicId);
+            setup.Submissions.AddRange(first, second);
+            await setup.SaveChangesAsync();
+            firstId = first.Id;
+            secondId = second.Id;
+        }
+
+        var interceptor = new CompetingClaimInterceptor(async cancellationToken =>
+        {
+            await using var competingDb = schema.CreateContext();
+            var first = await competingDb.Submissions.SingleAsync(
+                s => s.Id == firstId,
+                cancellationToken
+            );
+            first.CreatedByUserId = "alice-id";
+            await competingDb.SaveChangesAsync(cancellationToken);
+        });
+        await using var db = schema.CreateContext(interceptor);
+        var service = new SubmissionService(
+            db,
+            SubmissionServiceTests.CreateUsernameOwner(db, transferFromUsername: true)
+        );
+
+        var results = await service.GetSubmissionsByUserAsync(
+            new SubmissionOwner("alice-id", "alice")
+        );
+
+        Assert.Equal(2, results.Count);
+        await using var verify = schema.CreateContext();
+        Assert.Equal(
+            "alice-id",
+            (await verify.Submissions.SingleAsync(s => s.Id == firstId)).CreatedByUserId
+        );
+        Assert.Equal(
+            "alice-id",
+            (await verify.Submissions.SingleAsync(s => s.Id == secondId)).CreatedByUserId
+        );
     }
 
     private static Submission CreateLegacySubmission(Guid publicId) =>

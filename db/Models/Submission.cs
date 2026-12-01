@@ -20,7 +20,8 @@ namespace Probate.Db.Models
 
         /// <summary>
         /// DEPRECATED legacy username owner. Read only by <c>SubmissionUsernameOwner</c>
-        /// when <c>SubmissionOwnership:TransferFromUsername</c> is on (non-production).
+        /// when listing previous activity with <c>SubmissionOwnership:TransferFromUsername</c>
+        /// enabled (non-production).
         /// New writes leave this null. Planned for removal.
         /// </summary>
         [MaxLength(100)]

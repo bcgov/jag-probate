@@ -44,8 +44,9 @@ dotnet ef migrations remove --project db --startup-project api
 Existing usernames are kept. `Down` throws `NotSupportedException`; roll forward only.
 
 `created_by_user_id` is the owner. `created_by` is deprecated and used only by the
-dev/test username fallback (`SubmissionOwnership:TransferFromUsername`), which
-claims legacy rows on save. Production never uses it.
+dev/test migration (`SubmissionOwnership:TransferFromUsername`), which claims
+all matching live legacy rows when previous activity is listed. All individual
+CRUD operations use user ID only. Production keeps the flag off.
 
 Remaining legacy rows:
 

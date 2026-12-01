@@ -12,7 +12,8 @@ public sealed record SubmissionOwner
     public string UserId { get; }
 
     /// <summary>
-    /// DEPRECATED: test-data username fallback. Never authorizes a row that has a user ID.
+    /// DEPRECATED: used only to claim test data when listing previous activity.
+    /// Never overrides a row's existing user ID.
     /// Remove with <c>SubmissionUsernameOwner</c>.
     /// </summary>
     public string? LegacyUsername { get; }
