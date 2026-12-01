@@ -15,7 +15,9 @@ namespace Probate.Api.Infrastructure.Csrf
     /// It implements IAntiforgeryPolicy, so an action-level [IgnoreAntiforgeryToken]
     /// (the closer policy) turns it off for that action only.
     /// </summary>
-    public sealed class ValidateAntiforgeryTokenFilter : IAsyncAuthorizationFilter, IAntiforgeryPolicy
+    public sealed class ValidateAntiforgeryTokenFilter
+        : IAsyncAuthorizationFilter,
+            IAntiforgeryPolicy
     {
         public const string FailureHeaderName = "X-Antiforgery-Failed";
 
@@ -33,7 +35,8 @@ namespace Probate.Api.Infrastructure.Csrf
             )
                 return;
 
-            var antiforgery = context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
+            var antiforgery =
+                context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
             try
             {
                 await antiforgery.ValidateRequestAsync(context.HttpContext);

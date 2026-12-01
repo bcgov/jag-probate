@@ -269,9 +269,8 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
             .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract)
             .ToList();
 
-        Assert.DoesNotContain(
-            controllers,
-            t => t.IsDefined(typeof(IgnoreAntiforgeryTokenAttribute), inherit: true)
+        Assert.DoesNotContain(controllers, t =>
+            t.IsDefined(typeof(IgnoreAntiforgeryTokenAttribute), inherit: true)
         );
 
         var exempt = controllers
@@ -320,7 +319,10 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
         if (token != null)
         {
             request.Headers.Add("Cookie", token.Cookie);
-            request.Headers.Add(CsrfProtectionExtensions.RequestTokenHeaderName, token.RequestToken);
+            request.Headers.Add(
+                CsrfProtectionExtensions.RequestTokenHeaderName,
+                token.RequestToken
+            );
         }
 
         return await _client.SendAsync(request);
@@ -336,7 +338,10 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
     {
         protected override bool IsController(TypeInfo typeInfo) =>
             base.IsController(typeInfo)
-            && (typeInfo.AsType() == typeof(AuthController) || typeInfo.AsType() == typeof(CsrfProbeController));
+            && (
+                typeInfo.AsType() == typeof(AuthController)
+                || typeInfo.AsType() == typeof(CsrfProbeController)
+            );
     }
 
     private sealed class TestAuthHandler(
