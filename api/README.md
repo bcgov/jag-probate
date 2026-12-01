@@ -8,30 +8,50 @@ The Probate API is a RESTful service built with .NET 10 and Entity Framework Cor
 
 Local Development: `http://localhost:5000`
 
-## PDF generation
+## Application ownership
 
-The Docker stack runs WeasyPrint at `http://weasyprint:5001` for the API and exposes it at `http://localhost:8061` for local inspection. Set `WEASYPRINT_BASE_URL` only when the API must use a different WeasyPrint host.
+Submissions are owned by the Keycloak user ID (`sub`, or the mapped
+`ClaimTypes.NameIdentifier`), stored in `CreatedByUserId`. Requests without a
+user ID return `401`. Foreign, missing, and soft-deleted submissions return `404`.
+New drafts store only the user ID.
 
-Templates use Fluid's built-in money filters with CAD as the default currency.
-The shared options set `MoneyFormat` to `{{amount}}` because the exhibit templates
-already supply the dollar sign: `1134.65` renders as `$1,134.65`.
+### Legacy username migration (dev/test only)
 
-### Health Check
+Older test data is owned by username (`CreatedBy`) with no user ID. When
+`SubmissionOwnership:TransferFromUsername` is `true`, listing previous activity
+(`GET /api/submissions`) retrieves live rows owned by user ID or by an exact
+`preferred_username` match with no user ID. `SubmissionUsernameOwner` claims all
+matching legacy rows in one guarded save before returning the collection.
 
-#### GET /api/health
+All individual reads, creates, saves, and deletes use user ID only. A legacy
+application must be claimed by listing previous activity before it can be opened
+or autosaved. No CRUD endpoint falls back to username or claims ownership.
 
-Check the health status of the API.
+The flag defaults to `false` and must stay off in production. Remove
+`SubmissionUsernameOwner`, the option, and `SubmissionOwner.LegacyUsername`
+once test data is migrated. See [db/README.md](../db/README.md#submission-owner-id).
 
-**Response:**
-```json
-{
-  "status": "Healthy",
-  "timestamp": "2025-12-21T10:00:00Z",
-  "application": "Probate API"
-}
+All 18 controller endpoints were reviewed:
+
+| Endpoints | Data scope |
+| --- | --- |
+| `GET /api/submissions`, `POST /api/submissions/draft` | Current user only |
+| `GET`, `DELETE /api/submissions/{id}`, `POST /api/submissions/{id}/submit` | Ownership check before reading or changing application data |
+| `GET /api/submissions/{publicId}/steps`, `GET .../compiled`, `GET`, `PUT .../{formId}` | Parent submission ownership check |
+| `POST /api/report/generate-from-submission` | Renders caller-provided data; does not load stored applications |
+| `GET /api/chefs/Auth`, `GET /api/chefs/Sidebar` | Shared form configuration/token for embedding; no stored application data |
+| `GET /api/courtlocations` | Shared reference data |
+| `GET /api/auth/user` | Current principal only |
+| `GET /api/auth/login`, `GET /api/auth/logout`, `GET /api/auth/status` | Current session/login flow |
+| `GET /api/health` | Public health response; no user data |
+
+### Ownership validation
+
+PostgreSQL migration tests run only when an isolated test database is set:
+
+```powershell
+$env:PROBATE_OWNERSHIP_TEST_CONNECTION_STRING = '<isolated test PostgreSQL connection>'
+dotnet test api.tests\api.tests.csproj --filter "FullyQualifiedName~Submission"
 ```
 
-
-Interactive API documentation is available at:
-- Swagger UI: `http://localhost:5000/api/swagger`
-- OpenAPI JSON: `http://localhost:5000/api/swagger/v1/swagger.json`
+Never point these tests at a shared or production database.

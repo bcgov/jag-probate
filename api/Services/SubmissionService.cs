@@ -4,9 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Mapster;
-using MapsterMapper;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Models;
 using Probate.Db.Models;
 
@@ -14,21 +12,39 @@ namespace Probate.Api.Services
 {
     public interface ISubmissionService
     {
+        /// <summary>
+        /// Reads a live submission owned by the caller's user ID.
+        /// </summary>
         Task<SubmissionResponseDto?> GetSubmissionByIdAsync(
             Guid id,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
-        Task<IReadOnlyList<SubmissionResponseDto>> GetSubmissionsByUserAsync(
-            string username,
-            CancellationToken cancellationToken = default
-        );
-        Task DeleteSubmissionAsync(Guid id, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Creates a bare draft submission for the step-based wizard flow.
+        /// Lists live submissions owned by user ID. When <c>TransferFromUsername</c>
+        /// is enabled, claims deprecated username-only rows here before returning them.
+        /// This is the only username migration workflow; remove it once test data is migrated.
+        /// </summary>
+        Task<IReadOnlyList<SubmissionResponseDto>> GetSubmissionsByUserAsync(
+            SubmissionOwner owner,
+            CancellationToken cancellationToken = default
+        );
+
+        /// <summary>
+        /// Soft deletes a live submission owned by the caller's user ID.
+        /// </summary>
+        Task DeleteSubmissionAsync(
+            Guid id,
+            SubmissionOwner owner,
+            CancellationToken cancellationToken = default
+        );
+
+        /// <summary>
+        /// Creates a draft owned by user ID. Never writes the deprecated username.
         /// </summary>
         Task<SubmissionResponseDto> CreateDraftSubmissionAsync(
-            string username,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
 
@@ -36,9 +52,11 @@ namespace Probate.Api.Services
         /// Compiles all step data into the submission record and marks it as
         /// <see cref="SubmissionStatus.ReadyToPrint"/>. The submission stays
         /// editable; <c>LastFiledAt</c> is only set once the package is eFiled.
+        /// Only the caller's user ID authorizes this write.
         /// </summary>
         Task<SubmissionResponseDto> FinalizeSubmissionAsync(
-            Guid publicId,
+            int submissionId,
+            SubmissionOwner owner,
             string compiledData,
             CancellationToken cancellationToken = default
         );
@@ -46,10 +64,11 @@ namespace Probate.Api.Services
         /// <summary>
         /// Returns a single submission including its raw stored form data.
         /// Throws <see cref="KeyNotFoundException"/> if not found or soft-deleted.
+        /// Same read rules as the public-ID overload.
         /// </summary>
         Task<Submission> GetSubmissionByIdAsync(
             int id,
-            string username,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
     }
@@ -68,58 +87,61 @@ namespace Probate.Api.Services
         public const string ReadyToPrint = "ready_to_print";
     }
 
+    /// <remarks>
+    /// All individual operations use user-ID ownership. Deprecated username migration
+    /// is confined to <see cref="GetSubmissionsByUserAsync"/>.
+    /// </remarks>
     public class SubmissionService : ISubmissionService
     {
         private readonly ProbateDbContext _db;
+        private readonly ISubmissionUsernameOwner _usernameOwner;
 
-        public SubmissionService(ProbateDbContext db)
+        public SubmissionService(ProbateDbContext db, ISubmissionUsernameOwner usernameOwner)
         {
             _db = db;
+            _usernameOwner = usernameOwner;
         }
 
+        /// <inheritdoc />
         public async Task<SubmissionResponseDto?> GetSubmissionByIdAsync(
             Guid id,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == id && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == id,
                 cancellationToken
             );
             return submission?.Adapt<SubmissionResponseDto>();
         }
 
+        /// <inheritdoc />
         public async Task<IReadOnlyList<SubmissionResponseDto>> GetSubmissionsByUserAsync(
-            string username,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
-            return await _db
-                .Submissions.Where(s => s.CreatedBy == username && s.DeletedAt == null)
+            var submissions = await _usernameOwner.ListAndClaimAsync(owner, cancellationToken);
+            return submissions
                 .OrderByDescending(s => s.CreatedAt)
-                .ProjectToType<SubmissionResponseDto>()
-                .ToListAsync(cancellationToken);
+                .ThenBy(s => s.Id)
+                .Adapt<List<SubmissionResponseDto>>();
         }
 
+        /// <inheritdoc />
         public async Task<Submission> GetSubmissionByIdAsync(
             int id,
-            string username,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
-        )
-        {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.Id == id && s.CreatedBy == username && s.DeletedAt == null,
-                cancellationToken
-            );
+        ) =>
+            await _db.FindOwnedAsync(owner, s => s.Id == id, cancellationToken)
+            ?? throw new KeyNotFoundException($"Submission {id} not found.");
 
-            if (submission is null)
-                throw new KeyNotFoundException($"Submission {id} not found.");
-
-            return submission;
-        }
-
+        /// <inheritdoc />
         public async Task<SubmissionResponseDto> CreateDraftSubmissionAsync(
-            string username,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
@@ -127,7 +149,7 @@ namespace Probate.Api.Services
             {
                 PublicId = Guid.NewGuid(),
                 ApplicantName = string.Empty,
-                CreatedBy = username,
+                CreatedByUserId = owner.UserId,
                 Status = SubmissionStatus.Draft,
                 LastUpdatedAt = DateTime.UtcNow,
             };
@@ -138,16 +160,19 @@ namespace Probate.Api.Services
             return submission.Adapt<SubmissionResponseDto>();
         }
 
+        /// <inheritdoc />
         public async Task<SubmissionResponseDto> FinalizeSubmissionAsync(
-            Guid publicId,
+            int submissionId,
+            SubmissionOwner owner,
             string compiledData,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == publicId && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.Id == submissionId,
                 cancellationToken
-            ) ?? throw new KeyNotFoundException($"Submission {publicId} not found.");
+            ) ?? throw new KeyNotFoundException($"Submission {submissionId} not found.");
 
             submission.SubmissionData = compiledData;
             submission.Status = SubmissionStatus.ReadyToPrint;
@@ -158,17 +183,20 @@ namespace Probate.Api.Services
             return submission.Adapt<SubmissionResponseDto>();
         }
 
+        /// <inheritdoc />
         public async Task DeleteSubmissionAsync(
             Guid id,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
+            var submission = await _db.FindOwnedAsync(
+                owner,
                 s => s.PublicId == id,
                 cancellationToken
             ) ?? throw new KeyNotFoundException($"Submission {id} not found.");
 
-            submission.DeletedAt ??= DateTime.UtcNow;
+            submission.DeletedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
         }
     }

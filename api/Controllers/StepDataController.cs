@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Models;
 using Probate.Api.Services;
 
@@ -13,6 +14,7 @@ namespace Probate.Api.Controllers
     [Route("api/submissions/{publicId}/steps")]
     [ApiController]
     [Authorize]
+    [SubmissionOwnership("publicId")]
     public class StepDataController : ControllerBase
     {
         private readonly IStepDataService _stepDataService;
@@ -42,6 +44,7 @@ namespace Probate.Api.Controllers
             {
                 var result = await _stepDataService.UpsertStepDataAsync(
                     publicId,
+                    SubmissionOwner.FromPrincipal(User)!,
                     dto,
                     cancellationToken
                 );
@@ -54,7 +57,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Gets a single step's data for hydration.
+        /// Reads one step from an owned submission.
         /// </summary>
         [HttpGet("{formId}")]
         [ProducesResponseType(typeof(StepDataResponseDto), StatusCodes.Status200OK)]
@@ -67,6 +70,7 @@ namespace Probate.Api.Controllers
         {
             var result = await _stepDataService.GetStepDataAsync(
                 publicId,
+                SubmissionOwner.FromPrincipal(User)!,
                 formId,
                 cancellationToken
             );
@@ -78,7 +82,7 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Gets all step data for a submission.
+        /// Reads all steps from an owned submission.
         /// </summary>
         [HttpGet]
         [ProducesResponseType(typeof(IReadOnlyList<StepDataResponseDto>), StatusCodes.Status200OK)]
@@ -87,8 +91,19 @@ namespace Probate.Api.Controllers
             CancellationToken cancellationToken = default
         )
         {
-            var result = await _stepDataService.GetAllStepDataAsync(publicId, cancellationToken);
-            return Ok(result);
+            try
+            {
+                var result = await _stepDataService.GetAllStepDataAsync(
+                    publicId,
+                    SubmissionOwner.FromPrincipal(User)!,
+                    cancellationToken
+                );
+                return Ok(result);
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { message = $"Submission {publicId} not found." });
+            }
         }
 
         /// <summary>
@@ -107,6 +122,7 @@ namespace Probate.Api.Controllers
             {
                 var result = await _stepDataService.GetCompiledDataAsync(
                     publicId,
+                    SubmissionOwner.FromPrincipal(User)!,
                     cancellationToken
                 );
                 return Content(result, "application/json");

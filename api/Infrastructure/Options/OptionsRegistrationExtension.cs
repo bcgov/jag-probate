@@ -61,6 +61,10 @@ namespace Probate.Api.Infrastructure.Options
                 .Bind(configuration.GetSection(TemplateOptions.SectionName))
                 .ValidateOnStart();
 
+            services
+                .AddOptions<SubmissionOwnershipOptions>()
+                .Bind(configuration.GetSection(SubmissionOwnershipOptions.SectionName));
+
             return services;
         }
     }
