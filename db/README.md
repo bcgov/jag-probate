@@ -37,6 +37,29 @@ dotnet ef database update <PreviousMigrationName> --project db --startup-project
 dotnet ef migrations remove --project db --startup-project api
 ```
 
+## Submission owner ID
+
+`20261127050141_AddCreatedByUserIdToSubmissions` adds nullable
+`submissions.created_by_user_id` with an index and makes `created_by` nullable.
+Existing usernames are kept. `Down` throws `NotSupportedException`; roll forward only.
+
+`created_by_user_id` is the owner. `created_by` is deprecated and used only by the
+dev/test migration (`SubmissionOwnership:TransferFromUsername`), which claims
+all matching live legacy rows when previous activity is listed. All individual
+CRUD operations use user ID only. Production keeps the flag off.
+
+Remaining legacy rows:
+
+```sql
+SELECT count(*) FROM submissions WHERE created_by_user_id IS NULL;
+```
+
+Once retired, a later migration drops `created_by` and makes
+`created_by_user_id` non-null.
+When scaffolding migrations, use valid API configuration so startup supplies
+the runtime snake-case naming convention. Reject generated table/column renames
+if EF falls back to an unconfigured context after a startup configuration error.
+
 ## Connection String
 
 Default local development connection string:
