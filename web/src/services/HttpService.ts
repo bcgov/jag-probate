@@ -1,4 +1,24 @@
-import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
+import axios, {
+  type AxiosError,
+  type AxiosInstance,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
+
+export const CSRF_HEADER = 'X-XSRF-TOKEN';
+const CSRF_FAILURE_HEADER = 'x-antiforgery-failed';
+const CSRF_TOKEN_URL = 'api/auth/csrf';
+const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
+
+type RetriableConfig = InternalAxiosRequestConfig & { _csrfRetried?: boolean };
+
+// Shared by every HttpService instance: they all talk to the same API session.
+let csrfTokenPromise: Promise<string | null> | null = null;
+
+/** Forget the cached anti-forgery token (on logout, 401, or token rejection). */
+export function clearCsrfToken() {
+  csrfTokenPromise = null;
+}
 
 /**
  * Centralized HTTP service with interceptors for auth error handling.
@@ -10,13 +30,57 @@ class HttpService {
   constructor(baseURL: string) {
     this.axiosInstance = axios.create({ baseURL });
 
+    this.axiosInstance.interceptors.request.use((config) =>
+      this.attachCsrfToken(config)
+    );
     this.axiosInstance.interceptors.response.use(
       (response) => response,
       (error) => this.handleError(error)
     );
   }
 
-  private handleError(error: any) {
+  private getCsrfToken(): Promise<string | null> {
+    csrfTokenPromise ??= this.axiosInstance
+      .get<{ requestToken: string }>(CSRF_TOKEN_URL)
+      .then((response) => response.data.requestToken)
+      .catch(() => {
+        // Anonymous callers (e.g. logout after the session expired) get 401 here;
+        // send the request without a token and let the API decide.
+        csrfTokenPromise = null;
+        return null;
+      });
+    return csrfTokenPromise;
+  }
+
+  private async attachCsrfToken(config: InternalAxiosRequestConfig) {
+    if (!UNSAFE_METHODS.has((config.method ?? 'get').toLowerCase())) {
+      return config;
+    }
+    const token = await this.getCsrfToken();
+    if (token) {
+      config.headers.set(CSRF_HEADER, token);
+    }
+    return config;
+  }
+
+  private handleError(error: AxiosError) {
+    const status = error.response?.status;
+    const config = error.config as RetriableConfig | undefined;
+
+    if (status === 401) {
+      clearCsrfToken();
+    } else if (
+      status === 400 &&
+      error.response?.headers?.[CSRF_FAILURE_HEADER] &&
+      config &&
+      !config._csrfRetried
+    ) {
+      // Token was rejected (e.g. antiforgery cookie lost): refresh once and retry.
+      clearCsrfToken();
+      config._csrfRetried = true;
+      return this.axiosInstance.request(config);
+    }
+
     // Let the caller (e.g. auth guard) handle 401s with proper redirect logic.
     // This ensures the correct destination URL is used as returnUrl.
     return Promise.reject(error);

@@ -169,6 +169,7 @@
 </template>
 
 <script setup lang="ts">
+  import { logoutAndRedirect } from '@/services/logout';
   import {
     useAuthStore,
     useLayoutStore,
@@ -203,7 +204,7 @@
    */
   const handleLogout = () => {
     authStore.clearUserInfo();
-    globalThis.location.href = `${import.meta.env.BASE_URL}api/auth/logout`;
+    void logoutAndRedirect();
   };
 
   /**

@@ -22,6 +22,8 @@ namespace Probate.Api.Infrastructure.Authentication
 {
     public static class AuthenticationServiceCollectionExtension
     {
+        public const string OidcCallbackPath = "/api/auth/signin-oidc";
+
         public static IServiceCollection AddProbateAuthentication(
             this IServiceCollection services,
             IWebHostEnvironment env,
@@ -152,7 +154,7 @@ namespace Probate.Api.Infrastructure.Authentication
                     options.ResponseType = OpenIdConnectResponseType.Code;
                     options.UsePkce = true;
                     options.SaveTokens = true;
-                    options.CallbackPath = "/api/auth/signin-oidc";
+                    options.CallbackPath = OidcCallbackPath;
 
                     // Paths default to PathBase + CallbackPath (/probate/api/auth/signin-oidc),
                     // keeping them off other justice.gov.bc.ca apps. SameSite stays None for form_post.

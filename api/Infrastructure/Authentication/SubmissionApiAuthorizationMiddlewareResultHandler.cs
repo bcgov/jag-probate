@@ -7,8 +7,10 @@ using Microsoft.AspNetCore.Http;
 namespace Probate.Api.Infrastructure.Authentication;
 
 /// <summary>
-/// Returns 401 for unauthenticated submission API requests without changing the
-/// OpenID Connect challenge used by the explicit login endpoint or other routes.
+/// Returns 401 for unauthenticated submission API and anti-forgery token requests
+/// without changing the OpenID Connect challenge used by the explicit login
+/// endpoint or other routes. XHR callers cannot follow the cross-origin
+/// Keycloak redirect.
 /// </summary>
 public sealed class SubmissionApiAuthorizationMiddlewareResultHandler
     : IAuthorizationMiddlewareResultHandler
@@ -25,9 +27,15 @@ public sealed class SubmissionApiAuthorizationMiddlewareResultHandler
     {
         if (
             authorizeResult.Challenged
-            && context.Request.Path.StartsWithSegments(
-                "/api/submissions",
-                StringComparison.OrdinalIgnoreCase
+            && (
+                context.Request.Path.StartsWithSegments(
+                    "/api/submissions",
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || context.Request.Path.StartsWithSegments(
+                    "/api/auth/csrf",
+                    StringComparison.OrdinalIgnoreCase
+                )
             )
         )
         {
