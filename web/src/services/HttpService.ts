@@ -14,10 +14,24 @@ type RetriableConfig = InternalAxiosRequestConfig & { _csrfRetried?: boolean };
 
 // Shared by every HttpService instance: they all talk to the same API session.
 let csrfTokenPromise: Promise<string | null> | null = null;
+// Resolved value of csrfTokenPromise; undefined while a fetch is in flight.
+let cachedCsrfToken: string | undefined;
 
-/** Forget the cached anti-forgery token (on logout, 401, or token rejection). */
+/** Forget the cached anti-forgery token (on logout or 401). */
 export function clearCsrfToken() {
   csrfTokenPromise = null;
+  cachedCsrfToken = undefined;
+}
+
+/**
+ * Drop the cache only if it still holds the rejected token. A refresh already
+ * started (or finished) by another failed request is reused, so concurrent
+ * failures cannot mint competing cookie/token pairs.
+ */
+function invalidateRejectedCsrfToken(rejected: string | null) {
+  if (cachedCsrfToken !== undefined && cachedCsrfToken === rejected) {
+    clearCsrfToken();
+  }
 }
 
 /**
@@ -42,15 +56,21 @@ class HttpService {
   }
 
   private getCsrfToken(): Promise<string | null> {
-    csrfTokenPromise ??= this.axiosInstance
-      .get<{ requestToken: string }>(CSRF_TOKEN_URL)
-      .then((response) => response.data.requestToken)
-      .catch(() => {
+    if (!csrfTokenPromise) {
+      cachedCsrfToken = undefined;
+      const fetch: Promise<string | null> = this.axiosInstance
+        .get<{ requestToken: string }>(CSRF_TOKEN_URL)
+        .then((response) => response.data.requestToken)
         // Anonymous callers (e.g. logout after the session expired) get 401 here;
         // send the request without a token and let the API decide.
-        csrfTokenPromise = null;
-        return null;
+        .catch(() => null);
+      csrfTokenPromise = fetch;
+      void fetch.then((token) => {
+        if (csrfTokenPromise !== fetch) return;
+        if (token === null) csrfTokenPromise = null;
+        else cachedCsrfToken = token;
       });
+    }
     return csrfTokenPromise;
   }
 
@@ -61,6 +81,8 @@ class HttpService {
     const token = await this.getCsrfToken();
     if (token) {
       config.headers.set(CSRF_HEADER, token);
+    } else {
+      config.headers.delete(CSRF_HEADER);
     }
     return config;
   }
@@ -78,7 +100,10 @@ class HttpService {
       !config._csrfRetried
     ) {
       // Token was rejected (e.g. antiforgery cookie lost): refresh once and retry.
-      clearCsrfToken();
+      const rejected = config.headers?.get(CSRF_HEADER);
+      invalidateRejectedCsrfToken(
+        typeof rejected === 'string' ? rejected : null
+      );
       config._csrfRetried = true;
       return this.axiosInstance.request(config);
     }

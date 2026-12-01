@@ -11,6 +11,7 @@ type Reply = {
   status: number;
   data?: unknown;
   headers?: Record<string, string>;
+  delayMs?: number;
 };
 
 const originalAdapter = axios.defaults.adapter;
@@ -37,8 +38,14 @@ const adapter: AxiosAdapter = (config) => {
   requests.push(config);
   const key = `${config.method?.toUpperCase()} ${config.url}`;
   const queue = replies[key] ?? [];
-  const reply = queue.length > 1 ? queue.shift()! : queue[0];
-  return respond(config, reply ?? { status: 200, data: {} });
+  const reply = (queue.length > 1 ? queue.shift() : queue[0]) ?? {
+    status: 200,
+    data: {},
+  };
+  if (!reply.delayMs) return respond(config, reply);
+  return new Promise((resolve) => setTimeout(resolve, reply.delayMs)).then(() =>
+    respond(config, reply)
+  );
 };
 
 const sentToken = (config: InternalAxiosRequestConfig) =>
@@ -91,6 +98,30 @@ describe('HttpService CSRF handling', () => {
     expect(result).toEqual({ ok: true });
     const posts = requests.filter((r) => r.url === 'api/a');
     expect(posts.map(sentToken)).toEqual(['stale', 'fresh']);
+  });
+
+  it('shares one refresh across staggered concurrent token failures', async () => {
+    const rejected = {
+      status: 400,
+      headers: { 'x-antiforgery-failed': 'true' },
+    };
+    replies['GET api/auth/csrf'] = [
+      { status: 200, data: { requestToken: 'stale' } },
+      { status: 200, data: { requestToken: 'fresh' }, delayMs: 30 },
+      { status: 200, data: { requestToken: 'competing' } },
+    ];
+    replies['POST api/a'] = [rejected, { status: 200 }];
+    // api/b fails while the refresh started by api/a is still in flight.
+    replies['POST api/b'] = [{ ...rejected, delayMs: 10 }, { status: 200 }];
+    const service = new HttpService('/');
+
+    await Promise.all([service.post('api/a', {}), service.post('api/b', {})]);
+
+    expect(requests.filter((r) => r.url === 'api/auth/csrf')).toHaveLength(2);
+    for (const url of ['api/a', 'api/b']) {
+      const posts = requests.filter((r) => r.url === url);
+      expect(posts.map(sentToken)).toEqual(['stale', 'fresh']);
+    }
   });
 
   it('does not retry more than once or on ordinary 400s', async () => {
