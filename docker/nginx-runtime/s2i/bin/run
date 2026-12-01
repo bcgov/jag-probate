@@ -142,6 +142,47 @@ getRemoveBaseHref() {
   fi
 }
 
+getCspOrigin() {
+  # ================================================================================
+  # Reduce a URL to its origin (scheme://host[:port]) for use as a CSP source.
+  # Echoes nothing if the URL is empty or is not a plain http(s) URL, so an
+  # unexpected value can never be injected into the nginx configuration.
+  # --------------------------------------------------------------------------------
+  # Example:
+  #   https://chefs-dev.apps.silver.devops.gov.bc.ca/app
+  #
+  #   Results in https://chefs-dev.apps.silver.devops.gov.bc.ca
+  # ================================================================================
+  if [[ "$1" =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)(/.*)?$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  fi
+}
+
+getCspReportOnly() {
+  # ================================================================================
+  # Generate the candidate Content-Security-Policy (sent as report-only).
+  # --------------------------------------------------------------------------------
+  # CHEFS_BASE_URL:
+  #  - The CHEFS app base URL; the form viewer web component, its assets and its
+  #    API calls are loaded from this origin.
+  #  - 'unsafe-eval' and 'unsafe-inline' (styles only) are required by the
+  #    Form.io based CHEFS form viewer.
+  # ================================================================================
+  chefsOrigin=$(getCspOrigin "$1")
+
+  _CSP="default-src 'self'; "
+  _CSP+="script-src 'self' 'unsafe-eval' ${chefsOrigin}; "
+  _CSP+="style-src 'self' 'unsafe-inline' ${chefsOrigin}; "
+  _CSP+="img-src 'self' data: blob: ${chefsOrigin}; "
+  _CSP+="font-src 'self' data: ${chefsOrigin}; "
+  _CSP+="connect-src 'self' ${chefsOrigin}; "
+  _CSP+="frame-src 'self' blob:; "
+  _CSP+="object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+  # Collapse the double spaces left behind when there is no CHEFS origin
+  echo "${_CSP}" | sed 's/  */ /g; s/ ;/;/g'
+}
+
 if [ -n "$HTTP_BASIC_USERNAME" ] && [ -n "$HTTP_BASIC_PASSWORD" ]; then
     echo "---> Generating .htpasswd file"
     `echo "$HTTP_BASIC_USERNAME:$(openssl passwd -crypt $HTTP_BASIC_PASSWORD)" > /tmp/.htpasswd`
@@ -161,6 +202,10 @@ fi
 export RealIpFrom="${RealIpFrom:-172.51.0.0/16}"
 export WEB_BASE_HREF="${WEB_BASE_HREF:-/}"
 export REMOVE_BASE_HREF=$(getRemoveBaseHref ${WEB_BASE_HREF})
+export CSP_REPORT_ONLY=$(getCspReportOnly "${CHEFS_BASE_URL}")
+if [ -z "$(getCspOrigin "${CHEFS_BASE_URL}")" ]; then
+    echo "---> WARNING: CHEFS_BASE_URL is not set or not a valid URL; the report-only CSP will not allow the CHEFS origin"
+fi
 export API_URL=$(getApiUrl)
 if [ ! -z "${API_URL}" ]; then
 	# ================================================================================
@@ -194,10 +239,12 @@ echo "IgnoreInvalidHeaders = ${IgnoreInvalidHeaders}"
 echo "API_URL = ${API_URL}"
 echo "HTTP_BASIC = ${HTTP_BASIC}"
 echo "WEB_BASE_HREF = ${WEB_BASE_HREF}"
+echo "CSP_REPORT_ONLY = ${CSP_REPORT_ONLY}"
 
 REPLACE_VARS="
   RealIpFrom IpFilterRules AdditionalRealIpFromRules IgnoreInvalidHeaders
   HTTP_BASIC WEB_BASE_HREF REMOVE_BASE_HREF API_CONFIG_SECTION LISTEN_CONFIG_SECTION
+  CSP_REPORT_ONLY
 "
 
 sed "$(makeReplacementPattern $REPLACE_VARS)" /tmp/nginx.conf.template > /etc/nginx/nginx.conf
