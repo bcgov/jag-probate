@@ -112,6 +112,64 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Endpoints))]
+    public async Task DuplicatePublicId_UsesOnlyUserIdOwnedRow(string method, string suffix)
+    {
+        var publicId = Guid.NewGuid();
+        await using (var db = new ProbateDbContext(_dbOptions))
+        {
+            foreach (var userId in new[] { "bob-id", "alice-id" })
+            {
+                var submission = new Submission
+                {
+                    PublicId = publicId,
+                    CreatedByUserId = userId,
+                    CreatedBy = "alice",
+                    ApplicantName = userId,
+                    Status = SubmissionStatus.Draft,
+                    SubmissionData = "{}",
+                };
+                submission.StepDataEntries.Add(
+                    new StepData { FormId = "step1", Data = $"{{\"privateValue\":\"{userId}\"}}" }
+                );
+                db.Submissions.Add(submission);
+                await db.SaveChangesAsync();
+            }
+        }
+
+        using var response = await SendAsync(method, publicId, suffix);
+
+        Assert.Equal(ExpectedSuccess(method), response.StatusCode);
+        if (method == "GET")
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Contains("alice-id", body);
+            Assert.DoesNotContain("bob-id", body);
+        }
+
+        await using var verify = new ProbateDbContext(_dbOptions);
+        var rows = await verify
+            .Submissions.Include(s => s.StepDataEntries)
+            .Where(s => s.PublicId == publicId)
+            .ToListAsync();
+        var bob = rows.Single(s => s.CreatedByUserId == "bob-id");
+        Assert.Null(bob.DeletedAt);
+        Assert.Equal(SubmissionStatus.Draft, bob.Status);
+        Assert.Equal("{}", bob.SubmissionData);
+        Assert.Contains("bob-id", Assert.Single(bob.StepDataEntries).Data);
+        var alice = rows.Single(s => s.CreatedByUserId == "alice-id");
+        if (method == "DELETE")
+            Assert.NotNull(alice.DeletedAt);
+        if (method == "PUT")
+            Assert.Contains("updated", Assert.Single(alice.StepDataEntries).Data);
+        if (method == "POST")
+        {
+            Assert.Equal(SubmissionStatus.ReadyToPrint, alice.Status);
+            Assert.Contains("alice-id", alice.SubmissionData);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Endpoints))]
     public async Task MissingUserId_Returns401(string method, string suffix)
     {
         SetIdentity(subject: null, username: "alice");
