@@ -41,6 +41,23 @@ describe('buildNotifyPeopleRows', () => {
     ]);
     expect(rows).toEqual([]);
   });
+
+  it('excludes the applicant when their Step 3 name was saved with different spacing or casing', () => {
+    for (const spouseName of [' Sam Spouse', 'Sam Spouse ', 'SAM SPOUSE']) {
+      const rows = buildNotifyPeopleRows(
+        {
+          ...base,
+          spouse: { spouseData: [{ ...spouse, spouseName }] },
+          child: { childData: [minorChild] },
+        },
+        []
+      );
+      expect(rows.map((r) => r.recipientName)).toEqual([
+        'Kid',
+        'The Public Guardian and Trustee (PGT)',
+      ]);
+    }
+  });
 });
 
 describe('summarizeNotifyRecipients', () => {
