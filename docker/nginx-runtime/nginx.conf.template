@@ -90,11 +90,16 @@ http {
         client_header_buffer_size 64k;
         large_client_header_buffers 4 128k;
         # add in most common security headers
-        add_header Content-Security-Policy "default-src * data: blob: filesystem: 'unsafe-inline' 'unsafe-eval'";
-        add_header Strict-Transport-Security "max-age=86400; includeSubDomains";
-        add_header X-Content-Type-Options "nosniff";
-        add_header X-XSS-Protection 1;
-        add_header X-Frame-Options DENY;
+        # 'always' ensures the headers are also sent on error responses (4xx/5xx)
+        add_header Content-Security-Policy "default-src * data: blob: filesystem: 'unsafe-inline' 'unsafe-eval'" always;
+        # Candidate restrictive policy. Report-only (nothing is blocked) until it has been
+        # verified against the CHEFS form wizard, then it replaces the policy above.
+        add_header Content-Security-Policy-Report-Only "%CSP_REPORT_ONLY%" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        # Legacy XSS auditor is obsolete and unsafe in filter mode; explicitly disable it
+        add_header X-XSS-Protection "0" always;
+        add_header X-Frame-Options DENY always;
 
         %REMOVE_BASE_HREF%
 

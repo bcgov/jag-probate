@@ -33,6 +33,7 @@ nginx-runtime/
 - `API_PATH` - API path prefix (default: `/api/`)
 - `USE_SELF_SIGNED_SSL` - Enable self-signed SSL certificates
 - `IncludeSiteminderHeaders` - Allow headers with underscores
+- `CHEFS_BASE_URL` - CHEFS app base URL (e.g., `https://chefs-dev.apps.silver.devops.gov.bc.ca/app`); its origin is allowed in the report-only Content-Security-Policy
 
 ## Building the Image
 
@@ -109,7 +110,11 @@ with `nginx -v`. The generated application listeners do not enable HTTP/2, but
 platform ingress and any deployed configuration overrides require a separate audit.
 
 - Runs as non-root user (UID 104)
-- Security headers configured (CSP, HSTS, X-Frame-Options, etc.)
+- Security headers configured (CSP, HSTS, X-Frame-Options, etc.) and sent on all responses, including errors
+- A restrictive Content-Security-Policy is sent as `Content-Security-Policy-Report-Only`
+  (violations are logged to the browser console, nothing is blocked). Once the form wizard,
+  PDF previews and login/logout run without violations, promote it to `Content-Security-Policy`
+  in `nginx.conf.template` and remove the permissive policy.
 - Rate limiting enabled
 - Optional HTTP Basic Authentication
 - Server tokens disabled
