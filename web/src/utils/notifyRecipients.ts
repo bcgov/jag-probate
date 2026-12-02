@@ -96,7 +96,7 @@ export function buildNotifyPeopleRows(
   ) => {
     if (
       !name ||
-      name === applicant.applicantName ||
+      isApplicant(data, String(name)) ||
       (selfRep && String(name).trim() === selfRep[1].trim())
     ) {
       return;
