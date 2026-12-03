@@ -177,6 +177,39 @@ public class CspReportControllerTests
     }
 
     [Fact]
+    public async Task Post_WhenServerRejectsBodyAsTooLarge_ReturnsPayloadTooLargeWithoutLogging()
+    {
+        // Kestrel enforces [RequestSizeLimit] by throwing from the body read
+        var result = await PostAsync(
+            new ThrowingStream(
+                new BadHttpRequestException(
+                    "Request body too large.",
+                    StatusCodes.Status413PayloadTooLarge
+                )
+            )
+        );
+
+        var status = Assert.IsType<StatusCodeResult>(result);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, status.StatusCode);
+        Assert.Empty(_logger.Entries);
+    }
+
+    [Fact]
+    public async Task Post_WhenReadFailsForAnotherReason_DoesNotHideTheException()
+    {
+        var failure = new BadHttpRequestException(
+            "Malformed request.",
+            StatusCodes.Status400BadRequest
+        );
+
+        var thrown = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+            PostAsync(new ThrowingStream(failure))
+        );
+
+        Assert.Same(failure, thrown);
+    }
+
+    [Fact]
     public async Task Post_WhenAnonymous_ReturnsUnauthorizedWithoutLogging()
     {
         var result = await PostAsync(
@@ -193,16 +226,49 @@ public class CspReportControllerTests
             {"csp-report": {"blocked-uri": "{{blockedUri}}"} }
             """;
 
-    private Task<IActionResult> PostAsync(string body, bool authenticated = true)
+    private Task<IActionResult> PostAsync(string body, bool authenticated = true) =>
+        PostAsync(new MemoryStream(Encoding.UTF8.GetBytes(body)), authenticated);
+
+    private Task<IActionResult> PostAsync(Stream body, bool authenticated = true)
     {
         var identity = authenticated
             ? new ClaimsIdentity(new[] { new Claim("sub", "jdoe-id") }, "TestAuth")
             : new ClaimsIdentity();
         var httpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) };
-        httpContext.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        httpContext.Request.Body = body;
         _controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
 
         return _controller.Post(CancellationToken.None);
+    }
+
+    private sealed class ThrowingStream(Exception exception) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        ) => throw exception;
+
+        public override int Read(byte[] buffer, int offset, int count) => throw exception;
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
     }
 
     private sealed class CapturingLogger : ILogger<CspReportController>

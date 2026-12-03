@@ -83,12 +83,23 @@ public class CspReportController : ControllerBase
     {
         var buffer = new byte[MaxBodyBytes + 1];
         var total = 0;
-        int read;
-        while (
-            total < buffer.Length
-            && (read = await Request.Body.ReadAsync(buffer.AsMemory(total), cancellationToken)) > 0
-        )
-            total += read;
+        try
+        {
+            int read;
+            while (
+                total < buffer.Length
+                && (read = await Request.Body.ReadAsync(buffer.AsMemory(total), cancellationToken))
+                    > 0
+            )
+                total += read;
+        }
+        catch (BadHttpRequestException ex)
+            when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Kestrel enforces [RequestSizeLimit] by throwing from the read, which would
+            // otherwise reach GlobalExceptionHandler as a 500 and an error log entry.
+            return null;
+        }
 
         return total > MaxBodyBytes ? null : Encoding.UTF8.GetString(buffer, 0, total);
     }
