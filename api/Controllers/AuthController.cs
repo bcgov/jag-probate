@@ -78,7 +78,8 @@ namespace Probate.Api.Controllers
         /// logout URL for the client to navigate to.
         /// </summary>
         /// <remarks>
-        /// This is the only action exempt from the global anti-forgery filter. A token
+        /// Apart from the CSP report endpoint (which browsers call without a token),
+        /// this is the only action exempt from the global anti-forgery filter. A token
         /// is bound to the user, so a token minted during the session cannot validate
         /// once the auth cookie has expired (idle-timeout logout). Signed-in callers
         /// are validated here instead; anonymous callers have no session to forge
