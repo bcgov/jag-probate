@@ -96,8 +96,10 @@ public class CspReportController : ControllerBase
     /// <summary>
     /// Returns the first of the named report fields that has a value, made safe to log.
     /// Report content is controlled by the caller: query strings and fragments are
-    /// dropped because they can carry identifiers, line breaks and other control
-    /// characters are removed to prevent log forging, and the value is truncated.
+    /// dropped because they can carry identifiers, line breaks and other control or
+    /// invisible formatting characters are removed to prevent log forging, and the
+    /// value is truncated. Values are only ever passed to the logger as arguments,
+    /// never as part of the message template.
     /// </summary>
     private static string Field(JObject report, params string[] names)
     {
@@ -113,10 +115,16 @@ public class CspReportController : ControllerBase
         if (end >= 0)
             value = value[..end];
 
-        var clean = new string(value.Where(c => !char.IsControl(c) && !IsLineBreak(c)).ToArray());
+        var clean = new string(value.Where(c => !IsUnsafeToLog(c)).ToArray());
         return clean.Length > MaxFieldLength ? clean[..MaxFieldLength] : clean;
     }
 
-    // Unicode line and paragraph separators, which char.IsControl does not cover.
-    private static bool IsLineBreak(char c) => c is (char)0x2028 or (char)0x2029;
+    // Control characters, Unicode line and paragraph separators, and format characters
+    // (bidirectional overrides, zero-width characters) can forge or disguise a log entry.
+    private static bool IsUnsafeToLog(char c) =>
+        char.GetUnicodeCategory(c)
+            is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator;
 }

@@ -11,6 +11,8 @@ namespace Probate.Api.Tests.Controllers;
 public class CspReportControllerTests
 {
     private const char LineSeparator = (char)0x2028;
+    private const char RightToLeftOverride = (char)0x202E;
+    private const char ZeroWidthSpace = (char)0x200B;
 
     private readonly CapturingLogger _logger = new();
     private readonly CspReportController _controller;
@@ -87,6 +89,41 @@ public class CspReportControllerTests
         Assert.DoesNotContain("token", message);
         Assert.DoesNotContain('\n', message);
         Assert.DoesNotContain(LineSeparator, message);
+    }
+
+    [Fact]
+    public async Task Post_RemovesInvisibleFormatCharactersFromLoggedValues()
+    {
+        var blockedUri = $"https://evil.example/{RightToLeftOverride}gpj.exe{ZeroWidthSpace}";
+
+        var result = await PostAsync(ReportBlocking(blockedUri));
+
+        Assert.IsType<NoContentResult>(result);
+        Assert.Contains(
+            "blocked https://evil.example/gpj.exe on ",
+            Assert.Single(_logger.Entries).Message
+        );
+    }
+
+    [Theory]
+    [InlineData("{0} {Evil} {{x}}")]
+    [InlineData("'; DROP TABLE users; --")]
+    [InlineData("<script>alert(1)</script>")]
+    public async Task Post_LogsInjectionAttemptsAsPlainText(string blockedUri)
+    {
+        var result = await PostAsync(ReportBlocking(blockedUri));
+
+        Assert.IsType<NoContentResult>(result);
+        Assert.Contains($"blocked {blockedUri} on ", Assert.Single(_logger.Entries).Message);
+    }
+
+    [Fact]
+    public async Task Post_WithDeeplyNestedBody_ReturnsBadRequestWithoutLogging()
+    {
+        var result = await PostAsync(new string('[', 8000));
+
+        Assert.IsType<BadRequestResult>(result);
+        Assert.Empty(_logger.Entries);
     }
 
     [Fact]
