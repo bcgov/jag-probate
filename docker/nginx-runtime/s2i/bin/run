@@ -142,22 +142,6 @@ getRemoveBaseHref() {
   fi
 }
 
-getCspOrigin() {
-  # ================================================================================
-  # Reduce a URL to its origin (scheme://host[:port]) for use as a CSP source.
-  # Echoes nothing if the URL is empty or is not a plain http(s) URL, so an
-  # unexpected value can never be injected into the nginx configuration.
-  # --------------------------------------------------------------------------------
-  # Example:
-  #   https://chefs-dev.apps.silver.devops.gov.bc.ca/app
-  #
-  #   Results in https://chefs-dev.apps.silver.devops.gov.bc.ca
-  # ================================================================================
-  if [[ "$1" =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)([/?#].*)?$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-  fi
-}
-
 validateCspSources() {
   # ================================================================================
   # Check that the named variable holds only space-separated CSP host or scheme
@@ -202,28 +186,26 @@ getCspPolicy() {
   # ================================================================================
   # Generate the restrictive Content-Security-Policy.
   # --------------------------------------------------------------------------------
-  # CHEFS_BASE_URL:
-  #  - The CHEFS app base URL; the form viewer web component, its assets and its
-  #    API calls are loaded from this origin.
-  #  - 'unsafe-eval' and 'unsafe-inline' (styles only) are required by the
-  #    Form.io based CHEFS form viewer.
+  # The policy allows the app's own origin and nothing else. Everything else comes
+  # from the deployment configuration:
   #
   # CSP_EXTRA_SCRIPT_SRC, CSP_EXTRA_STYLE_SRC, CSP_EXTRA_IMG_SRC, CSP_EXTRA_FONT_SRC,
   # CSP_EXTRA_CONNECT_SRC, CSP_EXTRA_FRAME_SRC:
-  #  - Optional space-separated sources added to the matching directive, so the
-  #    allow-list can be maintained in the deployment configuration.
+  #  - Optional space-separated sources added to the matching directive.
+  #  - The CHEFS form viewer is loaded from the CHEFS host, so its origin has to be
+  #    listed in the script, style, img, font and connect sources.
+  #  - 'unsafe-eval' and 'unsafe-inline' (styles only) are required by the
+  #    Form.io based CHEFS form viewer.
   #
   # CSP_REPORT_URI:
   #  - Optional endpoint that browsers POST violation reports to.
   # ================================================================================
-  chefsOrigin=$(getCspOrigin "${CHEFS_BASE_URL}")
-
   _CSP="default-src 'self'; "
-  _CSP+="script-src 'self' 'unsafe-eval' ${chefsOrigin} ${CSP_EXTRA_SCRIPT_SRC}; "
-  _CSP+="style-src 'self' 'unsafe-inline' ${chefsOrigin} ${CSP_EXTRA_STYLE_SRC}; "
-  _CSP+="img-src 'self' data: blob: ${chefsOrigin} ${CSP_EXTRA_IMG_SRC}; "
-  _CSP+="font-src 'self' data: ${chefsOrigin} ${CSP_EXTRA_FONT_SRC}; "
-  _CSP+="connect-src 'self' ${chefsOrigin} ${CSP_EXTRA_CONNECT_SRC}; "
+  _CSP+="script-src 'self' 'unsafe-eval' ${CSP_EXTRA_SCRIPT_SRC}; "
+  _CSP+="style-src 'self' 'unsafe-inline' ${CSP_EXTRA_STYLE_SRC}; "
+  _CSP+="img-src 'self' data: blob: ${CSP_EXTRA_IMG_SRC}; "
+  _CSP+="font-src 'self' data: ${CSP_EXTRA_FONT_SRC}; "
+  _CSP+="connect-src 'self' ${CSP_EXTRA_CONNECT_SRC}; "
   _CSP+="frame-src 'self' blob: ${CSP_EXTRA_FRAME_SRC}; "
   _CSP+="object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
   if [ -n "${CSP_REPORT_URI}" ]; then
@@ -282,17 +264,17 @@ fi
 CSP_POLICY=$(getCspPolicy)
 case "${CSP_MODE}" in
     enforce)
-        # Without the CHEFS origin an enforced policy blocks the form viewer
-        if [ -z "$(getCspOrigin "${CHEFS_BASE_URL}")" ]; then
-            echo "---> ERROR: CSP_MODE=enforce requires CHEFS_BASE_URL to be a valid URL"
+        # Without the CHEFS origin in the script sources an enforced policy blocks the form viewer
+        if [ -z "${CSP_EXTRA_SCRIPT_SRC}" ]; then
+            echo "---> ERROR: CSP_MODE=enforce requires CSP_EXTRA_SCRIPT_SRC to list the CHEFS origin"
             exit 1
         fi
         export CSP_ENFORCED="${CSP_POLICY}"
         export CSP_REPORT_ONLY_HEADER=""
         ;;
     report-only)
-        if [ -z "$(getCspOrigin "${CHEFS_BASE_URL}")" ]; then
-            echo "---> WARNING: CHEFS_BASE_URL is not set or not a valid URL; the report-only CSP will not allow the CHEFS origin"
+        if [ -z "${CSP_EXTRA_SCRIPT_SRC}" ]; then
+            echo "---> WARNING: CSP_EXTRA_SCRIPT_SRC is empty; the report-only CSP will not allow the CHEFS origin"
         fi
         export CSP_ENFORCED="${CSP_LEGACY_POLICY}"
         export CSP_REPORT_ONLY_HEADER="add_header Content-Security-Policy-Report-Only \"${CSP_POLICY}\" always;"
