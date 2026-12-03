@@ -33,7 +33,10 @@ nginx-runtime/
 - `API_PATH` - API path prefix (default: `/api/`)
 - `USE_SELF_SIGNED_SSL` - Enable self-signed SSL certificates
 - `IncludeSiteminderHeaders` - Allow headers with underscores
-- `CHEFS_BASE_URL` - CHEFS app base URL (e.g., `https://chefs-dev.apps.silver.devops.gov.bc.ca/app`); its origin is allowed in the report-only Content-Security-Policy
+- `CHEFS_BASE_URL` - CHEFS app base URL (e.g., `https://chefs-dev.apps.silver.devops.gov.bc.ca/app`); its origin is allowed in the Content-Security-Policy
+- `CSP_MODE` - `report-only` (default) or `enforce`; see [Content-Security-Policy](#content-security-policy)
+- `CSP_EXTRA_SCRIPT_SRC`, `CSP_EXTRA_STYLE_SRC`, `CSP_EXTRA_IMG_SRC`, `CSP_EXTRA_FONT_SRC`, `CSP_EXTRA_CONNECT_SRC`, `CSP_EXTRA_FRAME_SRC` - Space-separated sources added to the matching directive (e.g., `https://maps.googleapis.com`)
+- `CSP_REPORT_URI` - Where browsers send violation reports (e.g., `/probate/api/csp-report`); no reports are sent when unset
 
 ## Building the Image
 
@@ -111,13 +114,41 @@ platform ingress and any deployed configuration overrides require a separate aud
 
 - Runs as non-root user (UID 104)
 - Security headers configured (CSP, HSTS, X-Frame-Options, etc.) and sent on all responses, including errors
-- A restrictive Content-Security-Policy is sent as `Content-Security-Policy-Report-Only`
-  (violations are logged to the browser console, nothing is blocked). Once the form wizard,
-  PDF previews and login/logout run without violations, promote it to `Content-Security-Policy`
-  in `nginx.conf.template` and remove the permissive policy.
 - Rate limiting enabled
 - Optional HTTP Basic Authentication
 - Server tokens disabled
+
+### Content-Security-Policy
+
+The run script builds a restrictive policy (`getCspPolicy` in `s2i/bin/run`) that allows the
+app's own origin and the CHEFS origin taken from `CHEFS_BASE_URL`. `CSP_MODE` decides how it
+is sent:
+
+| `CSP_MODE` | `Content-Security-Policy` | `Content-Security-Policy-Report-Only` |
+| --- | --- | --- |
+| `report-only` (default) | legacy permissive policy | restrictive policy; violations are reported, nothing is blocked |
+| `enforce` | restrictive policy; violations are blocked | not sent |
+
+- **Allow-list**: add origins per environment with the `CSP_EXTRA_*` variables instead of
+  editing the policy. Only host sources (`https://host`, `https://*.host`, `wss://host:port`)
+  and the scheme sources `https:`, `wss:`, `data:` and `blob:` are accepted. Keywords such as
+  `'unsafe-inline'`, the `*` wildcard and, in `CSP_EXTRA_SCRIPT_SRC`, scheme sources are
+  rejected, so the deployment configuration can extend the allow-list but cannot switch the
+  policy off.
+- **Reports**: when `CSP_REPORT_URI` is set, browsers POST each violation to it. The API
+  endpoint `api/csp-report` writes them to the API log as `CSP violation (...)` warnings.
+  It only accepts reports from signed-in users, so violations on pages shown before login
+  appear in the browser console only.
+- **Fail fast**: an unknown `CSP_MODE`, an invalid `CSP_EXTRA_*` or `CSP_REPORT_URI` value,
+  or `CSP_MODE=enforce` without a valid `CHEFS_BASE_URL` stops the container at start-up
+  with an `ERROR` line in the log, rather than serving a policy other than the configured one.
+- **Known limitation**: `script-src` keeps `'unsafe-eval'` and `style-src` keeps
+  `'unsafe-inline'` because the Form.io based CHEFS form viewer needs them. Removing them
+  depends on CHEFS.
+
+Switch an environment to `enforce` only after the form wizard, PDF previews and login/logout
+have run there in `report-only` without `CSP violation` entries. Setting `CSP_MODE` back to
+`report-only` and restarting the pod reverts it; no image rebuild is needed.
 
 ## Logging
 
