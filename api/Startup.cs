@@ -14,6 +14,7 @@ using Newtonsoft.Json.Serialization;
 using Probate.Api.Helpers;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Infrastructure.Chefs;
+using Probate.Api.Infrastructure.Csrf;
 using Probate.Api.Infrastructure.DataProtection;
 using Probate.Api.Infrastructure.EFiling;
 using Probate.Api.Infrastructure.Options;
@@ -126,9 +127,10 @@ namespace Probate.Api
             // Add Authentication & Authorization
             services.AddProbateAuthentication(CurrentEnvironment, Configuration);
             services.AddAuthorization();
+            services.AddProbateCsrfProtection(CurrentEnvironment.IsDevelopment());
 
             services
-                .AddControllers()
+                .AddControllers(options => options.AddProbateCsrfFilters())
                 .AddNewtonsoftJson(options =>
                 {
                     options.SerializerSettings.ContractResolver =
@@ -207,6 +209,7 @@ namespace Probate.Api
             app.UseRouting();
             app.UseCors("ProbateCorsPolicy");
             app.UseAuthentication();
+            app.UseProbateSameOriginCheck();
             app.UseAuthorization();
 
             app.UseEndpoints(endpoints =>

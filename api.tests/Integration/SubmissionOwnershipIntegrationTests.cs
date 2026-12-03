@@ -19,6 +19,7 @@ using Moq;
 using Newtonsoft.Json.Linq;
 using Probate.Api.Controllers;
 using Probate.Api.Infrastructure.Authentication;
+using Probate.Api.Infrastructure.Csrf;
 using Probate.Api.Infrastructure.Options;
 using Probate.Api.Services;
 using Probate.Db.Models;
@@ -362,6 +363,8 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
                                 _ => { }
                             );
                         services.AddAuthorization();
+                        // AuthController needs IAntiforgery; CSRF filters are covered by CsrfProtectionPipelineTests.
+                        services.AddProbateCsrfProtection();
                         services
                             .AddControllers()
                             .AddApplicationPart(typeof(SubmissionsController).Assembly)

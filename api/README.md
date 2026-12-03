@@ -31,7 +31,7 @@ The flag defaults to `false` and must stay off in production. Remove
 `SubmissionUsernameOwner`, the option, and `SubmissionOwner.LegacyUsername`
 once test data is migrated. See [db/README.md](../db/README.md#submission-owner-id).
 
-All 18 controller endpoints were reviewed:
+All 19 controller endpoints were reviewed:
 
 | Endpoints | Data scope |
 | --- | --- |
@@ -42,8 +42,29 @@ All 18 controller endpoints were reviewed:
 | `GET /api/chefs/Auth`, `GET /api/chefs/Sidebar` | Shared form configuration/token for embedding; no stored application data |
 | `GET /api/courtlocations` | Shared reference data |
 | `GET /api/auth/user` | Current principal only |
-| `GET /api/auth/login`, `GET /api/auth/logout`, `GET /api/auth/status` | Current session/login flow |
+| `GET /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/status`, `GET /api/auth/csrf` | Current session/login flow |
 | `GET /api/health` | Public health response; no user data |
+
+### CSRF protection
+
+`SameSite=Lax` on the auth cookie does not stop requests from other `*.gov.bc.ca`
+sites, because `gov.bc.ca` is not on the public suffix list. Unsafe requests
+(POST/PUT/PATCH/DELETE) therefore have two more checks:
+
+- **Anti-forgery token.** A global filter (`ValidateAntiforgeryTokenFilter`) needs
+  an `X-XSRF-TOKEN` header that matches the HttpOnly `Probate.Antiforgery`
+  cookie and the signed-in user. The web client gets the token from
+  `GET /api/auth/csrf` and adds it in `HttpService`. A rejected token returns
+  400 with `X-Antiforgery-Failed: true`.
+- **Same-origin check.** `SameOriginRequestMiddleware` returns 403 when
+  `Sec-Fetch-Site` is not `same-origin`/`none`, or, without that header, when
+  `Origin` is neither the request's own origin nor in `Cors:AllowedOrigins`.
+  The OIDC callback is exempt.
+
+`POST /api/auth/logout` is the only action with `[IgnoreAntiforgeryToken]`. It
+checks the token itself for signed-in users and skips the check after the
+session expires (idle logout), when no session is left to forge against.
+A test makes sure no other action opts out.
 
 ### Ownership validation
 
