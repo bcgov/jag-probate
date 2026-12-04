@@ -142,44 +142,77 @@ getRemoveBaseHref() {
   fi
 }
 
-getCspOrigin() {
+validateCspSources() {
   # ================================================================================
-  # Reduce a URL to its origin (scheme://host[:port]) for use as a CSP source.
-  # Echoes nothing if the URL is empty or is not a plain http(s) URL, so an
-  # unexpected value can never be injected into the nginx configuration.
+  # Check that the named variable holds only space-separated CSP host or scheme
+  # sources. Keywords such as 'unsafe-inline', the bare * wildcard and, for scripts,
+  # scheme sources are rejected on purpose: the allow-list can be extended at deploy
+  # time, but the policy cannot be switched off without changing getCspPolicy.
   # --------------------------------------------------------------------------------
-  # Example:
-  #   https://chefs-dev.apps.silver.devops.gov.bc.ca/app
-  #
-  #   Results in https://chefs-dev.apps.silver.devops.gov.bc.ca
+  # Examples of valid sources:
+  #   https://maps.googleapis.com
+  #   https://*.example.gov.bc.ca
+  #   wss://example.gov.bc.ca:8443
+  #   data:  (not for CSP_EXTRA_SCRIPT_SRC)
   # ================================================================================
-  if [[ "$1" =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)([/?#].*)?$ ]]; then
-    echo "${BASH_REMATCH[1]}"
+  local name="$1" src
+  local allowedChars='^[A-Za-z0-9:/.*_ -]*$'
+  local hostSource='^(https?|wss?)://(\*\.)?[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$'
+  local schemeSource='^(https|wss|data|blob):$'
+
+  if [[ ! "${!name}" =~ ${allowedChars} ]]; then
+    echo "---> ERROR: ${name} contains characters that are not allowed in a CSP source list"
+    return 1
   fi
+
+  # Disable globbing so a wildcard source is never expanded against the file system
+  set -f
+  for src in ${!name}; do
+    if [[ "${src}" =~ ${hostSource} ]]; then
+      continue
+    fi
+    # A scheme source allows every host, so scripts have to name their hosts
+    if [[ "${name}" != "CSP_EXTRA_SCRIPT_SRC" ]] && [[ "${src}" =~ ${schemeSource} ]]; then
+      continue
+    fi
+    set +f
+    echo "---> ERROR: ${name} contains an invalid CSP source: ${src}"
+    return 1
+  done
+  set +f
 }
 
-getCspReportOnly() {
+getCspPolicy() {
   # ================================================================================
-  # Generate the candidate Content-Security-Policy (sent as report-only).
+  # Generate the restrictive Content-Security-Policy.
   # --------------------------------------------------------------------------------
-  # CHEFS_BASE_URL:
-  #  - The CHEFS app base URL; the form viewer web component, its assets and its
-  #    API calls are loaded from this origin.
+  # The policy allows the app's own origin and nothing else. Everything else comes
+  # from the deployment configuration:
+  #
+  # CSP_EXTRA_SCRIPT_SRC, CSP_EXTRA_STYLE_SRC, CSP_EXTRA_IMG_SRC, CSP_EXTRA_FONT_SRC,
+  # CSP_EXTRA_CONNECT_SRC, CSP_EXTRA_FRAME_SRC:
+  #  - Optional space-separated sources added to the matching directive.
+  #  - The CHEFS form viewer is loaded from the CHEFS host, so its origin has to be
+  #    listed in the script, style, img, font and connect sources.
   #  - 'unsafe-eval' and 'unsafe-inline' (styles only) are required by the
   #    Form.io based CHEFS form viewer.
+  #
+  # CSP_REPORT_URI:
+  #  - Optional endpoint that browsers POST violation reports to.
   # ================================================================================
-  chefsOrigin=$(getCspOrigin "$1")
-
   _CSP="default-src 'self'; "
-  _CSP+="script-src 'self' 'unsafe-eval' ${chefsOrigin}; "
-  _CSP+="style-src 'self' 'unsafe-inline' ${chefsOrigin}; "
-  _CSP+="img-src 'self' data: blob: ${chefsOrigin}; "
-  _CSP+="font-src 'self' data: ${chefsOrigin}; "
-  _CSP+="connect-src 'self' ${chefsOrigin}; "
-  _CSP+="frame-src 'self' blob:; "
+  _CSP+="script-src 'self' 'unsafe-eval' ${CSP_EXTRA_SCRIPT_SRC}; "
+  _CSP+="style-src 'self' 'unsafe-inline' ${CSP_EXTRA_STYLE_SRC}; "
+  _CSP+="img-src 'self' data: blob: ${CSP_EXTRA_IMG_SRC}; "
+  _CSP+="font-src 'self' data: ${CSP_EXTRA_FONT_SRC}; "
+  _CSP+="connect-src 'self' ${CSP_EXTRA_CONNECT_SRC}; "
+  _CSP+="frame-src 'self' blob: ${CSP_EXTRA_FRAME_SRC}; "
   _CSP+="object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+  if [ -n "${CSP_REPORT_URI}" ]; then
+    _CSP+="; report-uri ${CSP_REPORT_URI}"
+  fi
 
-  # Collapse the double spaces left behind when there is no CHEFS origin
+  # Collapse the extra spaces left behind by empty sources
   echo "${_CSP}" | sed 's/  */ /g; s/ ;/;/g'
 }
 
@@ -202,10 +235,56 @@ fi
 export RealIpFrom="${RealIpFrom:-172.51.0.0/16}"
 export WEB_BASE_HREF="${WEB_BASE_HREF:-/}"
 export REMOVE_BASE_HREF=$(getRemoveBaseHref ${WEB_BASE_HREF})
-export CSP_REPORT_ONLY=$(getCspReportOnly "${CHEFS_BASE_URL}")
-if [ -z "$(getCspOrigin "${CHEFS_BASE_URL}")" ]; then
-    echo "---> WARNING: CHEFS_BASE_URL is not set or not a valid URL; the report-only CSP will not allow the CHEFS origin"
+
+# ================================================================================
+# Content-Security-Policy
+# --------------------------------------------------------------------------------
+# CSP_MODE:
+#  - report-only (default): the legacy permissive policy stays enforced and the
+#    restrictive policy is sent as Content-Security-Policy-Report-Only, so
+#    violations are reported but nothing is blocked.
+#  - enforce: the restrictive policy is enforced.
+#
+# Invalid CSP settings stop the container at start-up rather than serve a policy
+# other than the one that was configured.
+# ================================================================================
+CSP_LEGACY_POLICY="default-src * data: blob: filesystem: 'unsafe-inline' 'unsafe-eval'"
+export CSP_MODE="${CSP_MODE:-report-only}"
+
+for VAR in CSP_EXTRA_SCRIPT_SRC CSP_EXTRA_STYLE_SRC CSP_EXTRA_IMG_SRC \
+           CSP_EXTRA_FONT_SRC CSP_EXTRA_CONNECT_SRC CSP_EXTRA_FRAME_SRC; do
+    validateCspSources "${VAR}" || exit 1
+done
+
+if [[ ! "${CSP_REPORT_URI}" =~ ^(/[A-Za-z0-9._/-]*|https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?)?$ ]]; then
+    echo "---> ERROR: CSP_REPORT_URI must be an absolute path or an https URL"
+    exit 1
 fi
+
+CSP_POLICY=$(getCspPolicy)
+case "${CSP_MODE}" in
+    enforce)
+        # Without the CHEFS origin in the script sources an enforced policy blocks the form viewer
+        if [ -z "${CSP_EXTRA_SCRIPT_SRC}" ]; then
+            echo "---> ERROR: CSP_MODE=enforce requires CSP_EXTRA_SCRIPT_SRC to list the CHEFS origin"
+            exit 1
+        fi
+        export CSP_ENFORCED="${CSP_POLICY}"
+        export CSP_REPORT_ONLY_HEADER=""
+        ;;
+    report-only)
+        if [ -z "${CSP_EXTRA_SCRIPT_SRC}" ]; then
+            echo "---> WARNING: CSP_EXTRA_SCRIPT_SRC is empty; the report-only CSP will not allow the CHEFS origin"
+        fi
+        export CSP_ENFORCED="${CSP_LEGACY_POLICY}"
+        export CSP_REPORT_ONLY_HEADER="add_header Content-Security-Policy-Report-Only \"${CSP_POLICY}\" always;"
+        ;;
+    *)
+        echo "---> ERROR: CSP_MODE must be 'report-only' or 'enforce' (got '${CSP_MODE}')"
+        exit 1
+        ;;
+esac
+
 export API_URL=$(getApiUrl)
 if [ ! -z "${API_URL}" ]; then
 	# ================================================================================
@@ -239,12 +318,13 @@ echo "IgnoreInvalidHeaders = ${IgnoreInvalidHeaders}"
 echo "API_URL = ${API_URL}"
 echo "HTTP_BASIC = ${HTTP_BASIC}"
 echo "WEB_BASE_HREF = ${WEB_BASE_HREF}"
-echo "CSP_REPORT_ONLY = ${CSP_REPORT_ONLY}"
+echo "CSP_MODE = ${CSP_MODE}"
+echo "CSP_POLICY = ${CSP_POLICY}"
 
 REPLACE_VARS="
   RealIpFrom IpFilterRules AdditionalRealIpFromRules IgnoreInvalidHeaders
   HTTP_BASIC WEB_BASE_HREF REMOVE_BASE_HREF API_CONFIG_SECTION LISTEN_CONFIG_SECTION
-  CSP_REPORT_ONLY
+  CSP_ENFORCED CSP_REPORT_ONLY_HEADER
 "
 
 sed "$(makeReplacementPattern $REPLACE_VARS)" /tmp/nginx.conf.template > /etc/nginx/nginx.conf

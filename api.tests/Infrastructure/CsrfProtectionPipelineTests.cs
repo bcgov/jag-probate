@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -25,13 +26,14 @@ using Probate.Api.Infrastructure.Options;
 namespace Probate.Api.Tests.Infrastructure;
 
 /// <summary>
-/// Runs the real CSRF filters, middleware, and AuthController in an in-memory
-/// pipeline so the global filter and the logout exemption are tested together.
+/// Runs the real CSRF filters, middleware, AuthController, and CspReportController in
+/// an in-memory pipeline so the global filter and its exemptions are tested together.
 /// </summary>
 public class CsrfProtectionPipelineTests : IAsyncLifetime
 {
     private const string AllowedOrigin = "https://allowed.example";
     private const string ProbePath = "api/csrf-probe";
+    private const string CspReportPath = "api/csp-report";
 
     private IHost _host = default!;
     private HttpClient _client = default!;
@@ -262,7 +264,47 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
     }
 
     [Fact]
-    public void OnlyLogout_IsExemptFromAntiforgery()
+    public async Task CspReport_SameOriginWithoutToken_IsAccepted()
+    {
+        var response = await SendAsync(
+            HttpMethod.Post,
+            CspReportPath,
+            authenticated: true,
+            content: CspReportContent()
+        );
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CspReport_FromAnotherSite_IsBlocked()
+    {
+        var response = await SendAsync(
+            HttpMethod.Post,
+            CspReportPath,
+            authenticated: true,
+            fetchSite: "cross-site",
+            content: CspReportContent()
+        );
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CspReport_WhenAnonymous_Returns401()
+    {
+        var response = await SendAsync(
+            HttpMethod.Post,
+            CspReportPath,
+            authenticated: false,
+            content: CspReportContent()
+        );
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public void OnlyLogoutAndCspReport_AreExemptFromAntiforgery()
     {
         var controllers = typeof(AuthController)
             .Assembly.GetTypes()
@@ -276,10 +318,19 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
         var exempt = controllers
             .SelectMany(t => t.GetMethods(BindingFlags.Instance | BindingFlags.Public))
             .Where(m => m.IsDefined(typeof(IgnoreAntiforgeryTokenAttribute), inherit: true))
-            .Select(m => $"{m.DeclaringType!.Name}.{m.Name}");
+            .Select(m => $"{m.DeclaringType!.Name}.{m.Name}")
+            .Order();
 
-        Assert.Equal(new[] { "AuthController.Logout" }, exempt);
+        Assert.Equal(new[] { "AuthController.Logout", "CspReportController.Post" }, exempt);
     }
+
+    // Browsers post reports as application/csp-report, which MVC has no formatter for.
+    private static StringContent CspReportContent() =>
+        new(
+            """{"csp-report": {"effective-directive": "img-src", "blocked-uri": "data"}}""",
+            Encoding.UTF8,
+            "application/csp-report"
+        );
 
     private async Task<CsrfToken> GetTokenAsync(string user = TestAuthHandler.DefaultUser)
     {
@@ -306,10 +357,11 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
         CsrfToken? token = null,
         string? fetchSite = "same-origin",
         string? origin = null,
-        string user = TestAuthHandler.DefaultUser
+        string user = TestAuthHandler.DefaultUser,
+        HttpContent? content = null
     )
     {
-        using var request = new HttpRequestMessage(method, path);
+        using var request = new HttpRequestMessage(method, path) { Content = content };
         if (authenticated)
             request.Headers.Add(TestAuthHandler.UserHeader, user);
         if (fetchSite != null)
@@ -340,6 +392,7 @@ public class CsrfProtectionPipelineTests : IAsyncLifetime
             base.IsController(typeInfo)
             && (
                 typeInfo.AsType() == typeof(AuthController)
+                || typeInfo.AsType() == typeof(CspReportController)
                 || typeInfo.AsType() == typeof(CsrfProbeController)
             );
     }
