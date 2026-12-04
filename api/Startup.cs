@@ -199,12 +199,15 @@ namespace Probate.Api
 
             app.UseExceptionHandler();
 
-            app.UseSwagger();
-            app.UseSwaggerUI(c =>
+            if (env.IsDevelopment())
             {
-                c.SwaggerEndpoint("/swagger/v1/swagger.json", "Jag-Probate API V1");
-                c.RoutePrefix = "api/swagger";
-            });
+                app.UseSwagger();
+                app.UseSwaggerUI(c =>
+                {
+                    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Jag-Probate API V1");
+                    c.RoutePrefix = "api/swagger";
+                });
+            }
 
             app.UseRouting();
             app.UseCors("ProbateCorsPolicy");

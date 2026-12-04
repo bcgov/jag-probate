@@ -35,6 +35,9 @@ namespace Probate.Api.Services
             var problemDetails = exception switch
             {
                 ChefsApiException ex => HandleChefsApiException(ex, httpContext),
+                BadHttpRequestException ex
+                    when ex.StatusCode == StatusCodes.Status413PayloadTooLarge =>
+                    HandlePayloadTooLargeException(ex, httpContext),
                 KeyNotFoundException ex => HandleKeyNotFoundException(ex, httpContext),
                 InvalidOperationException ex => HandleInvalidOperationException(ex, httpContext),
                 DbUpdateConcurrencyException ex => HandleConcurrencyException(ex, httpContext),
@@ -43,6 +46,22 @@ namespace Probate.Api.Services
 
             await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
             return true;
+        }
+
+        private ProblemDetails HandlePayloadTooLargeException(
+            BadHttpRequestException ex,
+            HttpContext httpContext
+        )
+        {
+            _logger.LogInformation(ex, "Request payload too large: {Message}", ex.Message);
+            httpContext.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+
+            return new ProblemDetails
+            {
+                Status = StatusCodes.Status413PayloadTooLarge,
+                Title = "Request payload too large.",
+                Detail = ex.Message,
+            };
         }
 
         private ProblemDetails HandleChefsApiException(

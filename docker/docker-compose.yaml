@@ -136,9 +136,10 @@ services:
         dotnet watch run --project /opt/app-root/src/api/api.csproj --urls='http://+:5000';"
 
   weasyprint:
-    image: ghcr.io/bcgov/weasyprint:63.1.0
+    image: ghcr.io/bcgov/weasyprint:70.0.0@sha256:d911e89806ad0a46433a5affc029ae65fab9d7070020849f8d62c1eacde190ba
+    user: '1001:1001'
     ports:
-      - '8061:5001'
+      - '127.0.0.1:8061:5001'
     restart: unless-stopped
 
   db:

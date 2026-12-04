@@ -16,6 +16,33 @@ Example: `CHEFS_FORM_DECEASED_FORMID` maps to `Chefs__Forms__form-deceased__Form
 
 Form GUIDs and API keys stay server-side. CHEFS credentials are attached only to approved form endpoints; other paths are rejected.
 
+## Saving step data
+
+`PUT /api/submissions/{publicId}/steps/{formId}` accepts only logical parent form
+keys configured in `Chefs:Forms`. The route key takes precedence over the body
+key. Matching is case-insensitive, and writes use the configured spelling so
+case variants cannot create additional rows. CHEFS GUIDs, child-panel keys and
+unknown keys are rejected with `400`. Authentication and submission ownership
+checks remain required.
+
+Each step's decoded `data` string is limited to **1,000,000 UTF-8 bytes (1 MB)**;
+oversized data returns `413` without modifying the saved step or submission.
+Form IDs and versions are limited to 100 and 50 characters respectively, matching
+the database columns. Invalid field lengths return `400`; data is never truncated.
+
+The HTTP request-body limit is **6,004,096 bytes** to accommodate worst-case JSON
+string escaping (six bytes per data byte) and the DTO envelope. Both the API and
+the nginx step URL location enforce this envelope limit. Other nginx locations
+keep their existing limits. Rebuild and deploy both API and web runtime images;
+any additional ingress/proxy must permit this envelope for step saves.
+
+These are write-time checks, not a data migration. Existing rows remain readable
+and compiled as before. Before rollout, check the target environment for
+unknown/retired keys, case variants or collisions, oversized steps, and legacy
+drafts stored only in `submissions.submission_data`. Such drafts may require
+remediation before their next save. No draft-count or cumulative-storage quota
+is introduced by these checks.
+
 ## Legacy CHEFS submissions
 
 The `submissions.chefs_submission_id` column was dropped by migration `DropChefsSubmissionIdFromSubmissions`. Back up or export any IDs you still need before applying that migration to a shared environment; CHEFS submissions created by the earlier direct-to-CHEFS flow must be cleaned up manually through CHEFS admin tooling.

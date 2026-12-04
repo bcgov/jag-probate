@@ -62,6 +62,15 @@ read -r -d '' _CONFIG_SECTION << EOF
             proxy_buffers           4 256k;
             proxy_busy_buffers_size 256k;
             proxy_read_timeout 600s;
+
+            # Match the API's step-save envelope limit, including JSON string escaping.
+            location ~* ^/api/submissions/[^/]+/steps/[^/]+/?$ {
+                client_max_body_size 6004096;
+                limit_except OPTIONS {
+                    ${HTTP_BASIC}
+                }
+                proxy_pass ${proxyUrl};
+            }
         }
 EOF
 
@@ -294,7 +303,7 @@ if [ ! -z "${API_URL}" ]; then
 	# replaced with a blank string.
 	# ================================================================================
 	API_CONFIG_SECTION=$(getApiProxyConfigSection "${API_URL}")
-	API_CONFIG_SECTION="$(echo "${API_CONFIG_SECTION}" | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/\$/\\$/g')"
+	API_CONFIG_SECTION="$(echo "${API_CONFIG_SECTION}" | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/[$~]/\\&/g')"
 fi
 LISTEN_CONFIG_SECTION=$(getListenConfigSection)
 LISTEN_CONFIG_SECTION="$(echo "${LISTEN_CONFIG_SECTION}" | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/\$/\\$/g')"

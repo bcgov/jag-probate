@@ -1,11 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -21,6 +24,8 @@ using Probate.Api.Controllers;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Infrastructure.Csrf;
 using Probate.Api.Infrastructure.Options;
+using Probate.Api.Models;
+using Probate.Api.Options;
 using Probate.Api.Services;
 using Probate.Db.Models;
 
@@ -35,6 +40,7 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
     private readonly Guid _bobId = Guid.NewGuid();
     private readonly Guid _deletedId = Guid.NewGuid();
     private bool _transferFromUsername = true;
+    private bool _useKestrel;
     private IHost? _host;
     private HttpClient? _client;
 
@@ -297,6 +303,191 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
         Assert.Equal(expected, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("step1")]
+    [InlineData("step2")]
+    public async Task StepSave_UsesCanonicalRouteKey_ForUpdatesAndInserts(string formId)
+    {
+        foreach (var routeKey in new[] { formId.ToUpperInvariant(), formId })
+        {
+            using var response = await Client.PutAsJsonAsync(
+                $"/api/submissions/{_aliceId}/steps/{routeKey}",
+                new
+                {
+                    formId = "ignored-body-key",
+                    data = "{\"deceasedName\":\"Updated name\"}",
+                    formVersion = "1",
+                }
+            );
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(
+                formId,
+                JObject.Parse(await response.Content.ReadAsStringAsync()).Value<string>("formId")
+            );
+        }
+
+        var stored = await LoadAsync(_aliceId);
+        Assert.Equal("Updated name", stored.ApplicantName);
+        Assert.NotNull(stored.LastUpdatedAt);
+        var step = Assert.Single(stored.StepDataEntries, s =>
+            string.Equals(s.FormId, formId, StringComparison.OrdinalIgnoreCase)
+        );
+        Assert.Equal(formId, step.FormId);
+    }
+
+    public static TheoryData<string, string?> InvalidStepSaves =>
+        new()
+        {
+            { "completely-made-up-form-id", null },
+            { "11111111-1111-1111-1111-111111111111", null },
+            { "child-step", null },
+            { new string('f', 101), null },
+            { "step1", new string('v', 51) },
+            { "step1", string.Concat(Enumerable.Repeat("\U0001F600", 51)) },
+        };
+
+    [Theory]
+    [MemberData(nameof(InvalidStepSaves))]
+    public async Task StepSave_InvalidKeyOrVersion_Returns400WithoutChanges(
+        string formId,
+        string? formVersion
+    )
+    {
+        var before = await LoadAsync(_aliceId);
+        using var response = await Client.PutAsJsonAsync(
+            $"/api/submissions/{_aliceId}/steps/{formId}",
+            new
+            {
+                formId = "step1",
+                data = "{\"deceasedName\":\"Must not be saved\"}",
+                formVersion,
+            }
+        );
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(
+            400,
+            JObject.Parse(await response.Content.ReadAsStringAsync()).Value<int>("status")
+        );
+        AssertStepUnchanged(before, await LoadAsync(_aliceId));
+    }
+
+    [Fact]
+    public async Task StepSave_AcceptsDatabaseFieldLengthBoundaries()
+    {
+        var formId = new string('f', 100);
+        var formVersion = string.Concat(Enumerable.Repeat("\U0001F600", 50));
+        using var response = await Client.PutAsJsonAsync(
+            $"/api/submissions/{_aliceId}/steps/{formId}",
+            new
+            {
+                formId,
+                data = "{}",
+                formVersion,
+            }
+        );
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var step = (await LoadAsync(_aliceId)).StepDataEntries.Single(s => s.FormId == formId);
+        Assert.Equal(formVersion, step.FormVersion);
+    }
+
+    [Theory]
+    [InlineData('a')]
+    [InlineData('\u20AC')]
+    public async Task StepSave_EnforcesOneMillionUtf8Bytes_WithoutTruncation(char character)
+    {
+        const int maxDataBytes = 1_000_000;
+        var characterBytes = Encoding.UTF8.GetByteCount(character.ToString());
+        var data =
+            "{\"value\":\"" + new string(character, (maxDataBytes - 12) / characterBytes) + "\"}";
+        Assert.Equal(maxDataBytes, Encoding.UTF8.GetByteCount(data));
+
+        using var accepted = await Client.PutAsJsonAsync(
+            $"/api/submissions/{_aliceId}/steps/step1",
+            new { formId = "step1", data }
+        );
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var before = await LoadAsync(_aliceId);
+        Assert.True(
+            data == Assert.Single(before.StepDataEntries).Data,
+            "Data must not be truncated."
+        );
+
+        data = data.Insert(data.Length - 2, "x");
+        Assert.Equal(maxDataBytes + 1, Encoding.UTF8.GetByteCount(data));
+        using var rejected = await Client.PutAsJsonAsync(
+            $"/api/submissions/{_aliceId}/steps/step1",
+            new { formId = "step1", data }
+        );
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, rejected.StatusCode);
+        Assert.Equal(
+            413,
+            JObject.Parse(await rejected.Content.ReadAsStringAsync()).Value<int>("status")
+        );
+        AssertStepUnchanged(before, await LoadAsync(_aliceId));
+    }
+
+    [Theory]
+    [InlineData(0, false, HttpStatusCode.OK)]
+    [InlineData(1, false, HttpStatusCode.RequestEntityTooLarge)]
+    [InlineData(1, true, HttpStatusCode.RequestEntityTooLarge)]
+    public async Task StepSave_KestrelEnforcesRequestEnvelopeLimit(
+        int extraBytes,
+        bool chunked,
+        HttpStatusCode expected
+    )
+    {
+        _useKestrel = true;
+        var before = await LoadAsync(_aliceId);
+        var json =
+            extraBytes == 0
+                ? "{\"formId\":\"step1\",\"data\":\""
+                    + string.Concat(Enumerable.Repeat("\\u0020", 999_998))
+                    + "{}\"}"
+                : "{\"formId\":\"step1\",\"data\":\"{}\"}";
+        var body = json
+            + new string(' ', (int)UpsertStepDataDto.MaxRequestBodyBytes + extraBytes - json.Length);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Put,
+            $"/api/submissions/{_aliceId}/steps/step1"
+        )
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        request.Headers.TransferEncodingChunked = chunked;
+
+        using var response = await Client.SendAsync(request);
+
+        Assert.Equal(expected, response.StatusCode);
+        if (expected == HttpStatusCode.RequestEntityTooLarge)
+        {
+            Assert.Equal(
+                413,
+                JObject.Parse(await response.Content.ReadAsStringAsync()).Value<int>("status")
+            );
+            AssertStepUnchanged(before, await LoadAsync(_aliceId));
+        }
+        else
+        {
+            var stored = Assert.Single((await LoadAsync(_aliceId)).StepDataEntries);
+            Assert.Equal(1_000_000, Encoding.UTF8.GetByteCount(stored.Data));
+        }
+    }
+
+    private static void AssertStepUnchanged(Submission before, Submission after)
+    {
+        Assert.Equal(before.LastUpdatedAt, after.LastUpdatedAt);
+        Assert.Equal(before.ApplicantName, after.ApplicantName);
+        var original = Assert.Single(before.StepDataEntries);
+        var stored = Assert.Single(after.StepDataEntries);
+        Assert.Equal(original.PublicId, stored.PublicId);
+        Assert.Equal(original.FormId, stored.FormId);
+        Assert.Equal(original.FormVersion, stored.FormVersion);
+        Assert.Equal(original.UpdatedAt, stored.UpdatedAt);
+        Assert.True(original.Data == stored.Data, "A rejected save must not change stored data.");
+    }
+
     private static HttpStatusCode ExpectedSuccess(string method) =>
         method == "DELETE" ? HttpStatusCode.NoContent : HttpStatusCode.OK;
 
@@ -316,9 +507,16 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
         environment.SetupGet(env => env.EnvironmentName).Returns(Environments.Development);
         _host = new HostBuilder()
             .ConfigureWebHost(web =>
-                web.UseTestServer()
-                    .ConfigureServices(services =>
+            {
+                if (_useKestrel)
+                    web.UseKestrel().UseUrls("http://127.0.0.1:0");
+                else
+                    web.UseTestServer();
+
+                web.ConfigureServices(services =>
                     {
+                        services.AddExceptionHandler<GlobalExceptionHandler>();
+                        services.AddProblemDetails();
                         services.AddDbContext<ProbateDbContext>(options =>
                             options.UseInMemoryDatabase(_databaseName)
                         );
@@ -328,6 +526,20 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
                         services.AddScoped<ISubmissionService, SubmissionService>();
                         services.AddScoped<ISubmissionUsernameOwner, SubmissionUsernameOwner>();
                         services.AddScoped<IStepDataService, StepDataService>();
+                        services.Configure<ChefsOptions>(options =>
+                        {
+                            options.Forms.Add(
+                                "step1",
+                                new ChefsFormOptions
+                                {
+                                    FormId = "11111111-1111-1111-1111-111111111111",
+                                    Children = [new ChefsSubstepOptions { Key = "child-step" }],
+                                }
+                            );
+                            options.Forms.Add("step2", new ChefsFormOptions());
+                            options.Forms.Add(new string('f', 100), new ChefsFormOptions());
+                            options.Forms.Add(new string('f', 101), new ChefsFormOptions());
+                        });
                         services.Configure<KeycloakOptions>(options =>
                         {
                             options.Authority = "https://keycloak.example";
@@ -372,15 +584,29 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
                     })
                     .Configure(app =>
                     {
+                        app.UseExceptionHandler();
                         app.UseRouting();
                         app.UseAuthentication();
                         app.UseAuthorization();
                         app.UseEndpoints(endpoints => endpoints.MapControllers());
-                    })
-            )
+                    });
+            })
             .Build();
         _host.Start();
-        var client = _host.GetTestClient();
+        var client = _useKestrel
+            ? new HttpClient
+            {
+                BaseAddress = new Uri(
+                    _host
+                        .Services.GetRequiredService<IServer>()
+                        .Features.Get<IServerAddressesFeature>()
+                        ?.Addresses.Single()
+                        ?? throw new InvalidOperationException(
+                            "Kestrel did not publish its address."
+                        )
+                ),
+            }
+            : _host.GetTestClient();
         client.DefaultRequestHeaders.Add("Test-User", "alice");
         return client;
     }
