@@ -67,7 +67,10 @@ describe('summarizeNotifyRecipients', () => {
       spouse: { spouseData: [spouse] },
       child: { childData: [minorChild] },
     });
-    expect(result).toEqual({ hasRecipients: true, hasMinorOrIncapable: true });
+    expect(result).toMatchObject({
+      hasRecipients: true,
+      hasMinorOrIncapable: true,
+    });
   });
 
   it('needs no notice once the minor child is removed', () => {
@@ -76,7 +79,7 @@ describe('summarizeNotifyRecipients', () => {
       spouse: { spouseData: [spouse] },
       child: { childData: [] },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       hasRecipients: false,
       hasMinorOrIncapable: false,
     });

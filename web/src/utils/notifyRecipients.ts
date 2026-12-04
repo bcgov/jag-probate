@@ -2,6 +2,7 @@ import { forEachRelatedPerson, isApplicant, isYes } from './relatedPeople';
 
 export interface NotifyRecipientSummary {
   hasRecipients: boolean;
+  peopleCount: number;
   hasMinorOrIncapable: boolean;
 }
 
@@ -283,6 +284,7 @@ export function summarizeNotifyRecipients(
 
   return {
     hasMinorOrIncapable,
+    peopleCount,
     hasRecipients:
       peopleCount > 0 ||
       hasMinorOrIncapable ||
