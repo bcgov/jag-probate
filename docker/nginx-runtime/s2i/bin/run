@@ -65,7 +65,7 @@ read -r -d '' _CONFIG_SECTION << EOF
 
             # Match the API's step-save envelope limit, including JSON string escaping.
             location ~* ^/api/submissions/[^/]+/steps/[^/]+/?$ {
-                client_max_body_size 18004096;
+                client_max_body_size 6004096;
                 limit_except OPTIONS {
                     ${HTTP_BASIC}
                 }

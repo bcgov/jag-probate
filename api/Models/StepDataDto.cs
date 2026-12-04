@@ -6,7 +6,7 @@ namespace Probate.Api.Models
     {
         public const int MaxFormIdLength = 100;
         public const int MaxFormVersionLength = 50;
-        public const int MaxDataBytes = 3_000_000;
+        public const int MaxDataBytes = 1_000_000;
 
         // A JSON string can encode one data byte as six bytes (\uXXXX), plus the DTO envelope.
         public const long MaxRequestBodyBytes = MaxDataBytes * 6L + 4096;

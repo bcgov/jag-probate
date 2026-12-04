@@ -24,6 +24,7 @@ using Probate.Api.Controllers;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Infrastructure.Csrf;
 using Probate.Api.Infrastructure.Options;
+using Probate.Api.Models;
 using Probate.Api.Options;
 using Probate.Api.Services;
 using Probate.Db.Models;
@@ -394,9 +395,9 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
     [Theory]
     [InlineData('a')]
     [InlineData('\u20AC')]
-    public async Task StepSave_EnforcesThreeMillionUtf8Bytes_WithoutTruncation(char character)
+    public async Task StepSave_EnforcesOneMillionUtf8Bytes_WithoutTruncation(char character)
     {
-        const int maxDataBytes = 3_000_000;
+        const int maxDataBytes = 1_000_000;
         var characterBytes = Encoding.UTF8.GetByteCount(character.ToString());
         var data =
             "{\"value\":\"" + new string(character, (maxDataBytes - 12) / characterBytes) + "\"}";
@@ -442,10 +443,11 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
         var json =
             extraBytes == 0
                 ? "{\"formId\":\"step1\",\"data\":\""
-                    + string.Concat(Enumerable.Repeat("\\u0020", 2_999_998))
+                    + string.Concat(Enumerable.Repeat("\\u0020", 999_998))
                     + "{}\"}"
                 : "{\"formId\":\"step1\",\"data\":\"{}\"}";
-        var body = json + new string(' ', 18_004_096 + extraBytes - json.Length);
+        var body = json
+            + new string(' ', (int)UpsertStepDataDto.MaxRequestBodyBytes + extraBytes - json.Length);
         using var request = new HttpRequestMessage(
             HttpMethod.Put,
             $"/api/submissions/{_aliceId}/steps/step1"
@@ -469,7 +471,7 @@ public class SubmissionOwnershipIntegrationTests : IDisposable
         else
         {
             var stored = Assert.Single((await LoadAsync(_aliceId)).StepDataEntries);
-            Assert.Equal(3_000_000, Encoding.UTF8.GetByteCount(stored.Data));
+            Assert.Equal(1_000_000, Encoding.UTF8.GetByteCount(stored.Data));
         }
     }
 

@@ -25,12 +25,12 @@ case variants cannot create additional rows. CHEFS GUIDs, child-panel keys and
 unknown keys are rejected with `400`. Authentication and submission ownership
 checks remain required.
 
-Each step's decoded `data` string is limited to **3,000,000 UTF-8 bytes (3 MB)**;
+Each step's decoded `data` string is limited to **1,000,000 UTF-8 bytes (1 MB)**;
 oversized data returns `413` without modifying the saved step or submission.
 Form IDs and versions are limited to 100 and 50 characters respectively, matching
 the database columns. Invalid field lengths return `400`; data is never truncated.
 
-The HTTP request-body limit is **18,004,096 bytes** to accommodate worst-case JSON
+The HTTP request-body limit is **6,004,096 bytes** to accommodate worst-case JSON
 string escaping (six bytes per data byte) and the DTO envelope. Both the API and
 the nginx step URL location enforce this envelope limit. Other nginx locations
 keep their existing limits. Rebuild and deploy both API and web runtime images;

@@ -130,7 +130,7 @@ namespace Probate.Api.Services
                 && Encoding.UTF8.GetByteCount(dto.Data) > UpsertStepDataDto.MaxDataBytes
             )
                 throw new BadHttpRequestException(
-                    "Step data must not exceed 3,000,000 UTF-8 bytes.",
+                    "Step data must not exceed 1,000,000 UTF-8 bytes.",
                     StatusCodes.Status413PayloadTooLarge
                 );
 
