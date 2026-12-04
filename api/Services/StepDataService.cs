@@ -1,15 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Mapster;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Models;
+using Probate.Api.Options;
 using Probate.Db.Models;
 
 namespace Probate.Api.Services
@@ -70,11 +74,17 @@ namespace Probate.Api.Services
     public class StepDataService : IStepDataService
     {
         private readonly ProbateDbContext _db;
+        private readonly ChefsOptions _options;
         private readonly ILogger<StepDataService> _logger;
 
-        public StepDataService(ProbateDbContext db, ILogger<StepDataService> logger)
+        public StepDataService(
+            ProbateDbContext db,
+            IOptions<ChefsOptions> options,
+            ILogger<StepDataService> logger
+        )
         {
             _db = db;
+            _options = options.Value;
             _logger = logger;
         }
 
@@ -92,8 +102,40 @@ namespace Probate.Api.Services
                 cancellationToken
             ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
+            if (
+                string.IsNullOrWhiteSpace(dto.FormId)
+                || dto.FormId.EnumerateRunes().Count() > UpsertStepDataDto.MaxFormIdLength
+            )
+                throw new InvalidOperationException(
+                    $"Form ID must contain between 1 and {UpsertStepDataDto.MaxFormIdLength} characters."
+                );
+
+            var formId = _options.Forms.Keys.FirstOrDefault(key =>
+                string.Equals(key, dto.FormId, StringComparison.OrdinalIgnoreCase)
+            )
+                ?? throw new InvalidOperationException(
+                    "Form ID is not a configured logical form key."
+                );
+
+            if (
+                dto.FormVersion != null
+                && dto.FormVersion.EnumerateRunes().Count() > UpsertStepDataDto.MaxFormVersionLength
+            )
+                throw new InvalidOperationException(
+                    $"Form version must not exceed {UpsertStepDataDto.MaxFormVersionLength} characters."
+                );
+
+            if (
+                dto.Data != null
+                && Encoding.UTF8.GetByteCount(dto.Data) > UpsertStepDataDto.MaxDataBytes
+            )
+                throw new BadHttpRequestException(
+                    "Step data must not exceed 3,000,000 UTF-8 bytes.",
+                    StatusCodes.Status413PayloadTooLarge
+                );
+
             var existing = await _db.StepData.FirstOrDefaultAsync(
-                sd => sd.SubmissionId == submission.Id && sd.FormId == dto.FormId,
+                sd => sd.SubmissionId == submission.Id && sd.FormId == formId,
                 cancellationToken
             );
 
@@ -108,7 +150,7 @@ namespace Probate.Api.Services
                 existing = new StepData
                 {
                     PublicId = Guid.NewGuid(),
-                    FormId = dto.FormId,
+                    FormId = formId,
                     Data = dto.Data,
                     SubmissionId = submission.Id,
                     FormVersion = dto.FormVersion,

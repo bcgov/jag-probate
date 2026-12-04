@@ -29,8 +29,11 @@ namespace Probate.Api.Controllers
         /// Used by auto-save and manual save — only touches the targeted step.
         /// </summary>
         [HttpPut("{formId}")]
+        [RequestSizeLimit(UpsertStepDataDto.MaxRequestBodyBytes)]
         [ProducesResponseType(typeof(StepDataResponseDto), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status413PayloadTooLarge)]
         public async Task<ActionResult<StepDataResponseDto>> UpsertStepData(
             Guid publicId,
             string formId,
