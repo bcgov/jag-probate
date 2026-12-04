@@ -1,5 +1,6 @@
 using System;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,8 @@ using Newtonsoft.Json.Serialization;
 using Probate.Api.Helpers;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Infrastructure.Chefs;
+using Probate.Api.Infrastructure.Csrf;
+using Probate.Api.Infrastructure.DataProtection;
 using Probate.Api.Infrastructure.EFiling;
 using Probate.Api.Infrastructure.Options;
 using Probate.Api.Infrastructure.WeasyPrint;
@@ -57,6 +60,7 @@ namespace Probate.Api
             services.AddScoped<MigrationService>();
             services.AddScoped<IChefsApplicationService, ChefsApplicationService>();
             services.AddScoped<ISubmissionService, SubmissionService>();
+            services.AddScoped<ISubmissionUsernameOwner, SubmissionUsernameOwner>();
             services.AddScoped<IStepDataService, StepDataService>();
             services.AddScoped<ICourtLocationService, CourtLocationService>();
             services.AddScoped<ITemplateService, TemplateService>();
@@ -98,6 +102,12 @@ namespace Probate.Api
                     options.EnableSensitiveDataLogging();
             });
 
+            // Persist keys so auth cookies survive restarts and work across replicas.
+            // Keys are AES-256-GCM encrypted with DataProtection__EncryptionKey before storage.
+            services
+                .AddProbateDataProtection(Configuration)
+                .PersistKeysToDbContext<ProbateDbContext>();
+
             var corsOptions = Configuration.GetSection(CorsOptions.SectionName).Get<CorsOptions>()
                 ?? throw new InvalidOperationException(
                     $"Missing required configuration section '{CorsOptions.SectionName}'."
@@ -117,9 +127,10 @@ namespace Probate.Api
             // Add Authentication & Authorization
             services.AddProbateAuthentication(CurrentEnvironment, Configuration);
             services.AddAuthorization();
+            services.AddProbateCsrfProtection(CurrentEnvironment.IsDevelopment());
 
             services
-                .AddControllers()
+                .AddControllers(options => options.AddProbateCsrfFilters())
                 .AddNewtonsoftJson(options =>
                 {
                     options.SerializerSettings.ContractResolver =
@@ -173,6 +184,14 @@ namespace Probate.Api
                 }
             }
 
+            app.Use(
+                (context, next) =>
+                {
+                    XForwardedForHelper.ApplyForwardedPathBase(context.Request);
+                    return next(context);
+                }
+            );
+
             if (env.IsDevelopment())
             {
                 app.UseDeveloperExceptionPage();
@@ -190,6 +209,7 @@ namespace Probate.Api
             app.UseRouting();
             app.UseCors("ProbateCorsPolicy");
             app.UseAuthentication();
+            app.UseProbateSameOriginCheck();
             app.UseAuthorization();
 
             app.UseEndpoints(endpoints =>

@@ -32,6 +32,17 @@ class AuthService {
   }> {
     return await this.httpService.get('api/auth/status');
   }
+
+  /**
+   * Signs out of the API session (POST, CSRF-protected) and returns the
+   * Keycloak logout URL the browser should navigate to.
+   */
+  async logout(): Promise<string> {
+    const { logoutUrl } = await this.httpService.post<{ logoutUrl: string }>(
+      'api/auth/logout'
+    );
+    return logoutUrl;
+  }
 }
 
 export default AuthService;

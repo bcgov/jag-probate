@@ -53,13 +53,18 @@ public class ReportController : ControllerBase
         {
             "PGT" => SubmissionEnricher.EnrichPGT(request.SubmissionData),
             "P5" => SubmissionEnricher.EnrichP5(request.SubmissionData),
+            "P2" => SubmissionEnricher.EnrichP2(request.SubmissionData),
             _ => request.SubmissionData,
         };
 
         var result = await _pdfGenerationService.GeneratePdfAsync(
             new PdfGenerationRequest
             {
-                Documents = _templateService.RenderTemplates(request.TemplateKey, data),
+                Documents = _templateService.RenderTemplates(
+                    request.TemplateKey,
+                    data,
+                    request.TimeZone
+                ),
                 FileName = $"{request.TemplateKey}.pdf",
             },
             ct

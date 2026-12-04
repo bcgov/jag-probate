@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -19,7 +20,10 @@ namespace Probate.Api.Tests.Controllers
         public AuthControllerTests()
         {
             _mockConfiguration = new Mock<IConfiguration>();
-            _controller = new AuthController(_mockConfiguration.Object);
+            _controller = new AuthController(
+                _mockConfiguration.Object,
+                new Mock<IAntiforgery>().Object
+            );
         }
 
         [Fact]

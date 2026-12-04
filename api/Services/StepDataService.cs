@@ -8,36 +8,65 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Models;
 using Probate.Db.Models;
 
 namespace Probate.Api.Services
 {
+    /// <summary>
+    /// Compiled step data bound to the exact owned submission row it came from.
+    /// </summary>
+    public sealed record CompiledSubmissionData(int SubmissionId, string Data);
+
     public interface IStepDataService
     {
+        /// <summary>
+        /// Upserts one step on a live submission owned by the caller's user ID.
+        /// </summary>
         Task<StepDataResponseDto> UpsertStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             UpsertStepDataDto dto,
             CancellationToken cancellationToken = default
         );
 
+        /// <summary>Reads one step from an owned live submission (read path, no claim).</summary>
         Task<StepDataResponseDto?> GetStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             string formId,
             CancellationToken cancellationToken = default
         );
 
+        /// <summary>Reads all steps from an owned live submission (read path, no claim).</summary>
         Task<IReadOnlyList<StepDataResponseDto>> GetAllStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
 
+        /// <summary>Compiles steps from an owned live submission (read path, no claim).</summary>
         Task<string> GetCompiledDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
+            CancellationToken cancellationToken = default
+        );
+
+        /// <summary>
+        /// Compiles steps and returns the internal ID of the exact owned submission row.
+        /// Use that ID for subsequent writes instead of resolving a potentially duplicate public ID again.
+        /// </summary>
+        Task<CompiledSubmissionData> GetCompiledSubmissionDataAsync(
+            Guid submissionPublicId,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         );
     }
 
+    /// <remarks>
+    /// All parent lookups authorize by user ID only.
+    /// </remarks>
     public class StepDataService : IStepDataService
     {
         private readonly ProbateDbContext _db;
@@ -49,14 +78,17 @@ namespace Probate.Api.Services
             _logger = logger;
         }
 
+        /// <inheritdoc />
         public async Task<StepDataResponseDto> UpsertStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             UpsertStepDataDto dto,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == submissionPublicId && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
                 cancellationToken
             ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
@@ -107,14 +139,17 @@ namespace Probate.Api.Services
             return existing.Adapt<StepDataResponseDto>();
         }
 
+        /// <inheritdoc />
         public async Task<StepDataResponseDto?> GetStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             string formId,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == submissionPublicId && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
                 cancellationToken
             );
 
@@ -129,18 +164,18 @@ namespace Probate.Api.Services
             return stepData?.Adapt<StepDataResponseDto>();
         }
 
+        /// <inheritdoc />
         public async Task<IReadOnlyList<StepDataResponseDto>> GetAllStepDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == submissionPublicId && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
                 cancellationToken
-            );
-
-            if (submission == null)
-                return Array.Empty<StepDataResponseDto>();
+            ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
             return await _db
                 .StepData.Where(sd => sd.SubmissionId == submission.Id)
@@ -152,14 +187,27 @@ namespace Probate.Api.Services
         /// <summary>
         /// Merges all step data rows into a single JSON object.
         /// Each step's data is merged at the top level (flat merge, last-write-wins by step order).
+        /// Read path, no claim.
         /// </summary>
         public async Task<string> GetCompiledDataAsync(
             Guid submissionPublicId,
+            SubmissionOwner owner,
+            CancellationToken cancellationToken = default
+        ) =>
+            (
+                await GetCompiledSubmissionDataAsync(submissionPublicId, owner, cancellationToken)
+            ).Data;
+
+        /// <inheritdoc />
+        public async Task<CompiledSubmissionData> GetCompiledSubmissionDataAsync(
+            Guid submissionPublicId,
+            SubmissionOwner owner,
             CancellationToken cancellationToken = default
         )
         {
-            var submission = await _db.Submissions.FirstOrDefaultAsync(
-                s => s.PublicId == submissionPublicId && s.DeletedAt == null,
+            var submission = await _db.FindOwnedAsync(
+                owner,
+                s => s.PublicId == submissionPublicId,
                 cancellationToken
             ) ?? throw new KeyNotFoundException($"Submission {submissionPublicId} not found.");
 
@@ -195,7 +243,10 @@ namespace Probate.Api.Services
                 }
             }
 
-            return compiled.ToString(Newtonsoft.Json.Formatting.None);
+            return new CompiledSubmissionData(
+                submission.Id,
+                compiled.ToString(Newtonsoft.Json.Formatting.None)
+            );
         }
     }
 }

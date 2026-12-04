@@ -180,6 +180,7 @@
     mapSidebarStepsToWizardSteps,
   } from '@/config/wizardSteps';
   import type ChefsService from '@/services/ChefsService';
+  import { logoutAndRedirect } from '@/services/logout';
   import { useAuthStore, useLayoutStore, useWizardStateStore } from '@/stores';
   import { pinia } from '@/stores/pinia';
   import type {
@@ -388,7 +389,7 @@
 
   function handleLogout() {
     authStore.clearUserInfo();
-    globalThis.location.href = `${import.meta.env.BASE_URL}api/auth/logout`;
+    void logoutAndRedirect();
   }
 
   function unlockAll() {

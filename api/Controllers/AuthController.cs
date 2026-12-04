@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Primitives;
 using Probate.Api.Helpers;
+using Probate.Api.Infrastructure.Csrf;
 using Probate.Api.Infrastructure.Options;
 
 namespace Probate.Api.Controllers
@@ -19,10 +21,12 @@ namespace Probate.Api.Controllers
     public class AuthController : ControllerBase
     {
         private readonly IConfiguration _configuration;
+        private readonly IAntiforgery _antiforgery;
 
-        public AuthController(IConfiguration configuration)
+        public AuthController(IConfiguration configuration, IAntiforgery antiforgery)
         {
             _configuration = configuration;
+            _antiforgery = antiforgery;
         }
 
         /// <summary>
@@ -57,11 +61,46 @@ namespace Probate.Api.Controllers
         }
 
         /// <summary>
-        /// Logs out the current user and clears the session
+        /// Issues an anti-forgery request token bound to the signed-in user. The web
+        /// client sends it in the X-XSRF-TOKEN header on unsafe requests. The paired
+        /// cookie is HttpOnly and SameSite=Strict.
         /// </summary>
-        [HttpGet("logout")]
+        [HttpGet("csrf")]
+        [Authorize]
+        public IActionResult GetCsrfToken()
+        {
+            var tokens = _antiforgery.GetAndStoreTokens(HttpContext);
+            return Ok(new { RequestToken = tokens.RequestToken });
+        }
+
+        /// <summary>
+        /// Logs out the current user and clears the session. Returns the Keycloak
+        /// logout URL for the client to navigate to.
+        /// </summary>
+        /// <remarks>
+        /// Apart from the CSP report endpoint (which browsers call without a token),
+        /// this is the only action exempt from the global anti-forgery filter. A token
+        /// is bound to the user, so a token minted during the session cannot validate
+        /// once the auth cookie has expired (idle-timeout logout). Signed-in callers
+        /// are validated here instead; anonymous callers have no session to forge
+        /// against and are still subject to the same-origin middleware.
+        /// </remarks>
+        [HttpPost("logout")]
+        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> Logout()
         {
+            if (User.Identity?.IsAuthenticated == true)
+            {
+                try
+                {
+                    await _antiforgery.ValidateRequestAsync(HttpContext);
+                }
+                catch (AntiforgeryValidationException)
+                {
+                    return ValidateAntiforgeryTokenFilter.CreateFailureResult(HttpContext);
+                }
+            }
+
             // Retrieve id_token BEFORE signing out (sign-out clears the cookie)
             var idToken = await HttpContext.GetTokenAsync("id_token");
 
@@ -98,7 +137,7 @@ namespace Probate.Api.Controllers
                 keycloakLogoutUrl += $"&id_token_hint={idToken}";
             }
 
-            return Redirect(keycloakLogoutUrl);
+            return Ok(new { LogoutUrl = keycloakLogoutUrl });
         }
 
         /// <summary>

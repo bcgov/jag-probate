@@ -226,16 +226,16 @@ describe('deriveNotifyAudience (step5ReviewWatcher)', () => {
     ...overrides,
   });
 
-  it('counts a grandchild only when the parent child died before the cutoff', () => {
+  it('counts a grandchild only when the parent child died before the cutoff (a deceased child is not a recipient)', () => {
     const bypassed = deriveNotifyAudience({
       child: { childData: [child({})] },
     });
-    expect(bypassed).toEqual({ hasMinorOrIncapable: true, peopleCount: 2 });
+    expect(bypassed).toEqual({ hasMinorOrIncapable: true, peopleCount: 1 });
 
     const survived = deriveNotifyAudience({
       child: { childData: [child({ childDied5DaysAfter: 'yes' })] },
     });
-    expect(survived).toEqual({ hasMinorOrIncapable: false, peopleCount: 1 });
+    expect(survived).toEqual({ hasMinorOrIncapable: false, peopleCount: 0 });
   });
 
   it('does not count the applicant', () => {

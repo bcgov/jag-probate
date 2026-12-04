@@ -6,6 +6,8 @@ using IdentityModel.Client;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -20,6 +22,8 @@ namespace Probate.Api.Infrastructure.Authentication
 {
     public static class AuthenticationServiceCollectionExtension
     {
+        public const string OidcCallbackPath = "/api/auth/signin-oidc";
+
         public static IServiceCollection AddProbateAuthentication(
             this IServiceCollection services,
             IWebHostEnvironment env,
@@ -60,7 +64,7 @@ namespace Probate.Api.Infrastructure.Authentication
                         options.Cookie.Name += ".Development";
 
                     options.Cookie.HttpOnly = true;
-                    options.Cookie.SameSite = SameSiteMode.None;
+                    options.Cookie.SameSite = SameSiteMode.Lax;
                     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
 
                     // If no request arrives within idleTimeout, the cookie expires.
@@ -150,11 +154,12 @@ namespace Probate.Api.Infrastructure.Authentication
                     options.ResponseType = OpenIdConnectResponseType.Code;
                     options.UsePkce = true;
                     options.SaveTokens = true;
-                    options.CallbackPath = "/api/auth/signin-oidc";
+                    options.CallbackPath = OidcCallbackPath;
 
-                    // Set explicit cookie paths so nginx's proxy_cookie_path directive
-                    options.CorrelationCookie.Path = "/";
-                    options.NonceCookie.Path = "/";
+                    // Paths default to PathBase + CallbackPath (/probate/api/auth/signin-oidc),
+                    // keeping them off other justice.gov.bc.ca apps. SameSite stays None for form_post.
+                    options.CorrelationCookie.Name = "Probate.Correlation.";
+                    options.NonceCookie.Name = "Probate.Nonce.";
 
                     // Disable Pushed Authorization Requests (PAR) so that kc_idp_hint
                     // is sent as a query parameter on the authorization URL rather than
@@ -228,6 +233,11 @@ namespace Probate.Api.Infrastructure.Authentication
                         },
                     };
                 });
+
+            services.AddSingleton<
+                IAuthorizationMiddlewareResultHandler,
+                SubmissionApiAuthorizationMiddlewareResultHandler
+            >();
 
             return services;
         }

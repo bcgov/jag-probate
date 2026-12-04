@@ -22,15 +22,15 @@ namespace Probate.Db.Models
 
         // This maps to the table that stores keys.
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
-        public DbSet<Case> Cases { get; set; }
-        public DbSet<User> Users { get; set; }
-        public DbSet<Document> Documents { get; set; }
         public DbSet<Submission> Submissions { get; set; }
         public DbSet<StepData> StepData { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyAllConfigurations();
+            modelBuilder.Entity<Submission>().Property(s => s.CreatedBy).IsConcurrencyToken();
+            modelBuilder.Entity<Submission>().Property(s => s.CreatedByUserId).IsConcurrencyToken();
+            modelBuilder.Entity<Submission>().HasIndex(s => s.CreatedByUserId);
             modelBuilder.Entity<StepData>().HasIndex(stepData => stepData.SubmissionId);
             modelBuilder
                 .Entity<StepData>()

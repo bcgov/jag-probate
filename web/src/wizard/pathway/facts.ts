@@ -4,10 +4,10 @@
  * forms can later drop their availability logic. Pure: no store, no window.
  */
 import {
-  forEachRelatedPerson,
-  isApplicant,
-  isYes,
-} from '@/utils/relatedPeople';
+  isNotifyRowComplete,
+  summarizeNotifyRecipients,
+} from '@/utils/notifyRecipients';
+import { isYes } from '@/utils/relatedPeople';
 import {
   type ApplicantFacts,
   deriveApplicantFacts,
@@ -154,66 +154,13 @@ export function deriveHideOutsideBcAssets(data: FormData): boolean {
   );
 }
 
-const MINOR_CHECK_TYPES = new Set([
-  'spouse',
-  'child',
-  'parent',
-  'sibling',
-  'creditorPerson',
-  'grandchild',
-]);
-const COUNT_TYPES = new Set([
-  'spouse',
-  'child',
-  'parent',
-  'sibling',
-  'creditorPerson',
-  'creditorOrg',
-  'citor',
-  'grandchild',
-  'intestateSuccessor',
-]);
-
-/** step5ReviewWatcher people pass (grandchild only when the parent child was bypassed). */
+/** step5ReviewWatcher people pass; shared with the host's notice reconciliation. */
 export function deriveNotifyAudience(data: FormData) {
-  let hasMinorOrIncapable = false;
-  let peopleCount = 0;
-  forEachRelatedPerson(data, (person, config) => {
-    if (config.key === 'grandchild') {
-      const parentChild = person.parent?.record;
-      if (
-        !parentChild ||
-        parentChild.status !== 'deceased' ||
-        parentChild.died5DaysAfter
-      )
-        return;
-    }
-    if (
-      MINOR_CHECK_TYPES.has(config.key) &&
-      (person.status === 'minor' || person.status === 'incompetent-adult')
-    ) {
-      hasMinorOrIncapable = true;
-    }
-    if (COUNT_TYPES.has(config.key)) {
-      if (person.name && !isApplicant(data, person.name)) peopleCount++;
-      if (person.representative?.name) peopleCount++;
-    }
-  });
+  const { hasMinorOrIncapable, peopleCount } = summarizeNotifyRecipients(data);
   return { hasMinorOrIncapable, peopleCount };
 }
 
-/** notifyPeopleValidationWatcher rowComplete. */
-export function isNotifyRowComplete(row: FormData | null | undefined): boolean {
-  if (!row || !row.recipientName) return false;
-  if (row.p1Delivered === 'no' || !row.p1Delivered) return false;
-  if (!row.delivererName || !row.deliveryDate || !row.deliveryMethod)
-    return false;
-  if (row.deliveryMethod === 'electronic') {
-    return row.electronicReceipt === 'yes' && row.electronicRetain === true;
-  }
-  return true;
-}
-
+export { isNotifyRowComplete };
 export function deriveFacts(data: FormData): PathwayFacts {
   const d = data ?? {};
   const applicant = deriveApplicantFacts(d.applicant);

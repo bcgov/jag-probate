@@ -1,5 +1,6 @@
 import AuthService from '@/services/AuthService';
 import HttpService from '@/services/HttpService';
+import { logoutAndRedirect } from '@/services/logout';
 import { useAuthStore } from '@/stores';
 import { onBeforeUnmount, ref } from 'vue';
 
@@ -67,7 +68,7 @@ export function useIdleTimeout() {
   function forceLogout() {
     stop();
     authStore.clearUserInfo();
-    globalThis.location.href = `${import.meta.env.BASE_URL}api/auth/logout`;
+    void logoutAndRedirect();
   }
 
   // Recomputed from logoutDeadline (not decremented) so a throttled/delayed
