@@ -71,6 +71,7 @@ ARG NPM_INSTALL_ARGS
 
 USER root
 WORKDIR /opt/app-root/src
+RUN npm install --global npm@11.6.2
 
 # Copy package.json and package-lock.json
 COPY ${WEB_SRC}/package*.json .
