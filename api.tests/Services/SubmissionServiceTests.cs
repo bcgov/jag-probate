@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Probate.Api.Infrastructure.Authentication;
 using Probate.Api.Infrastructure.Options;
 using Probate.Api.Models;
+using Probate.Api.Options;
 using Probate.Api.Services;
 using Probate.Db.Models;
 
@@ -153,7 +154,11 @@ public class SubmissionServiceTests
         var legacy = CreateLegacySubmission();
         db.Submissions.Add(legacy);
         await db.SaveChangesAsync();
-        var service = new StepDataService(db, NullLogger<StepDataService>.Instance);
+        var service = new StepDataService(
+            db,
+            Microsoft.Extensions.Options.Options.Create(new ChefsOptions()),
+            NullLogger<StepDataService>.Instance
+        );
 
         Assert.Null(await service.GetStepDataAsync(legacy.PublicId, Owner, "form"));
         await Assert.ThrowsAsync<KeyNotFoundException>(() =>
