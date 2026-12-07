@@ -10,6 +10,7 @@ describe('RuntimeConfigStore', () => {
         json: async () => ({
           environment: 'test',
           bceidRegisterUrl: 'https://example.com/register',
+          wizard: { orchestration: { mode: 'shadow' } },
         }),
       })
     );
@@ -23,6 +24,7 @@ describe('RuntimeConfigStore', () => {
       'https://example.com/register'
     );
     expect(runtimeConfigStore.isLoaded).toBe(true);
+    expect(runtimeConfigStore.wizardOrchestrationMode).toBe('shadow');
   });
 
   it('supports legacy uppercase config keys', async () => {
@@ -42,8 +44,28 @@ describe('RuntimeConfigStore', () => {
 
     expect(runtimeConfigStore.environment).toBe('Production');
     expect(runtimeConfigStore.environmentLabel).toBe('PROD');
+    expect(runtimeConfigStore.wizardOrchestrationMode).toBe('off');
     expect(runtimeConfigStore.bceidRegisterUrl).toBe(
       'https://legacy.example/register'
     );
+  });
+
+  it.each([
+    ['active', 'active'],
+    ['off', 'off'],
+    ['new', 'off'],
+  ])('loads mode %s as %s', async (mode, expected) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ wizard: { orchestration: { mode } } }),
+      })
+    );
+
+    const runtimeConfigStore = useRuntimeConfigStore();
+    await runtimeConfigStore.loadConfig();
+
+    expect(runtimeConfigStore.wizardOrchestrationMode).toBe(expected);
   });
 });

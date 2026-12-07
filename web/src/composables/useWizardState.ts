@@ -13,9 +13,13 @@ export function useWizardState() {
   const store = useWizardStateStore(pinia);
   const { activeSubstep } = storeToRefs(store);
   return {
-    navState: store.navState,
+    get navState() {
+      return store.navState;
+    },
     statusMap: store.statusMap,
-    disabledMap: store.disabledMap,
+    get disabledMap() {
+      return store.disabledMap;
+    },
     activeSubstep,
   };
 }

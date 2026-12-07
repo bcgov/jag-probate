@@ -146,6 +146,7 @@
     installWizardBridge,
   } from '@/stores/wizardBridge';
   import { useWizardStateStore } from '@/stores/WizardStateStore';
+  import { useWizardDataStore } from '@/stores/WizardDataStore';
   import type {
     StepStatus,
     WizardNavState,
@@ -168,6 +169,7 @@
     registerBridge?: boolean;
     /** Logical key of the pre-qualifying survey form. */
     surveyStepKey?: string;
+    captureForNavigation?: () => void;
   }
 
   const props = withDefaults(defineProps<Props>(), {
@@ -187,8 +189,9 @@
 
   // ── Reactive state (shared across all instances via composable) ──────────────
 
-  const { navState, statusMap, disabledMap, activeSubstep } = useWizardState();
+  const { statusMap, activeSubstep } = useWizardState();
   const wizardStore = useWizardStateStore(pinia);
+  const wizardData = useWizardDataStore(pinia);
 
   const collapsed = ref(false);
 
@@ -262,8 +265,18 @@
     const ordered = getVisibleSubstepsOrdered();
     const idx = ordered.indexOf(current);
     if (idx === -1) return null;
+    if (wizardStore.orchestrationMode === 'active' && direction === -1) {
+      return (
+        ordered.slice(0, idx).reverse().find(wizardStore.isNavigable) ?? null
+      );
+    }
     const next = idx + direction;
     if (next < 0 || next >= ordered.length) return null;
+    if (
+      wizardStore.orchestrationMode === 'active' &&
+      !wizardStore.isNavigable(ordered[next])
+    )
+      return null;
     return ordered[next];
   }
 
@@ -324,7 +337,7 @@
   }
 
   function isSubMenuOpen(stepKey: string): boolean {
-    if (navState.hiddenSteps[stepKey]) return false;
+    if (isStepHidden(stepKey)) return false;
     return isStepActive(stepKey) || !!expandedSteps.value[stepKey];
   }
 
@@ -333,7 +346,7 @@
   }
 
   function isStepHidden(stepKey: string): boolean {
-    return !!navState.hiddenSteps[stepKey];
+    return wizardStore.isStepHidden(stepKey);
   }
 
   function isSubstepHidden(substepKey: string): boolean {
@@ -341,11 +354,11 @@
   }
 
   function isStepDisabled(stepKey: string): boolean {
-    return !!disabledMap[stepKey];
+    return !!wizardStore.disabledMap[stepKey];
   }
 
   function isSubstepDisabled(substepKey: string): boolean {
-    return !!disabledMap[substepKey];
+    return !!wizardStore.disabledMap[substepKey];
   }
 
   // ── Step status lifecycle ─────────────────────────────────────────────────────
@@ -390,7 +403,24 @@
     ensureStartedStatus(resolved);
   }
 
-  function updateSidebar(stepKey: string, leavingValidity?: boolean) {
+  function prepareNavigation() {
+    if (wizardStore.orchestrationMode === 'off') return;
+    if (wizardStore.orchestrationMode === 'active')
+      props.captureForNavigation?.();
+    wizardData.runGate('navigation');
+  }
+
+  function updateSidebar(stepKey: string) {
+    prepareNavigation();
+    commitNavigation(stepKey);
+  }
+
+  function commitNavigation(stepKey: string, leavingValidity?: boolean) {
+    if (
+      wizardStore.orchestrationMode === 'active' &&
+      !wizardStore.isNavigable(stepKey)
+    )
+      return;
     const ordered = getVisibleSubstepsOrdered();
 
     let resolved = stepKey;
@@ -424,22 +454,28 @@
   // ── Click handlers ────────────────────────────────────────────────────────────
 
   function onSubstepClick(substepKey: string) {
+    prepareNavigation();
     if (isSubstepDisabled(substepKey) || isSubstepHidden(substepKey)) return;
-    updateSidebar(substepKey);
+    commitNavigation(substepKey);
   }
 
   function onStepClick(step: WizardStep) {
+    prepareNavigation();
     const stepKey = step.key;
     if (isStepDisabled(stepKey) || isStepHidden(stepKey)) return;
-    if (!isSubstepHidden(step.defaultSubstep)) {
-      updateSidebar(step.defaultSubstep);
+    if (
+      !isSubstepHidden(step.defaultSubstep) &&
+      (wizardStore.orchestrationMode !== 'active' ||
+        !isSubstepDisabled(step.defaultSubstep))
+    ) {
+      commitNavigation(step.defaultSubstep);
       return;
     }
     // P9, the default Step 7 preview, is hidden when nobody needs notice.
     const firstAvailable = step.substeps.find(
       ({ key }) => !isSubstepHidden(key) && !isSubstepDisabled(key)
     );
-    if (firstAvailable) updateSidebar(firstAvailable.key);
+    if (firstAvailable) commitNavigation(firstAvailable.key);
   }
 
   /**
@@ -450,6 +486,7 @@
    */
   function goToSurvey() {
     if (!props.surveyStepKey) return;
+    prepareNavigation();
     emit('navigate', props.surveyStepKey);
   }
 
@@ -460,9 +497,10 @@
   // window.wizardValidateStep itself: calling Form.io's checkValidity twice for the
   // same click was found to break its error rendering.
   function navigateNext() {
+    prepareNavigation();
     const current = activeSubstep.value;
     const next = getAdjacentVisibleSubstep(current, 1);
-    if (next) updateSidebar(next, true);
+    if (next) commitNavigation(next, true);
   }
 
   /**
@@ -483,15 +521,18 @@
     const isValid = window.wizardValidateStep
       ? window.wizardValidateStep(current)
       : true;
-    const next = getAdjacentVisibleSubstep(current, 1);
-    if (next) setStepClickable(next, true);
+    if (wizardStore.orchestrationMode !== 'active') {
+      const next = getAdjacentVisibleSubstep(current, 1);
+      if (next) setStepClickable(next, true);
+    }
     if (!isValid) return;
     navigateNext();
   }
 
   function navigatePrevious() {
+    prepareNavigation();
     const prev = getAdjacentVisibleSubstep(activeSubstep.value, -1);
-    if (prev) updateSidebar(prev);
+    if (prev) commitNavigation(prev);
   }
 
   // State mutations live in WizardStateStore (shared with the window.wizard*
@@ -562,7 +603,16 @@
     () => {
       if (!props.registerBridge || !hasAppliedInitialStep) return;
       const ordered = getVisibleSubstepsOrdered();
-      if (!activeSubstep.value || ordered.includes(activeSubstep.value)) return;
+      if (!activeSubstep.value) return;
+      if (wizardStore.orchestrationMode === 'active') {
+        if (wizardStore.isNavigable(activeSubstep.value)) return;
+        const fallback = wizardStore.nearestNavigableSubstep(
+          activeSubstep.value
+        );
+        if (fallback) commitNavigation(fallback);
+        return;
+      }
+      if (ordered.includes(activeSubstep.value)) return;
       const fallback =
         getFallbackSubstep(activeSubstep.value) ?? ordered[0] ?? '';
       if (fallback) updateSidebar(fallback);

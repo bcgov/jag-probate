@@ -94,6 +94,10 @@
   } from '@/utils/notifyRecipients';
   import { mergeIntoFormData } from '@/utils/formioMergeData';
   import { useWizardDataStore } from '@/stores/WizardDataStore';
+  import {
+    APPLICANT_STEP,
+    applyApplicantProjection,
+  } from '@/config/wizardOrchestrationGate';
   import { useWizardStateStore } from '@/stores/WizardStateStore';
   import chefsFormStylesUrl from '@/styles/chefs-form.scss?url';
   import {
@@ -110,12 +114,7 @@
     watch,
   } from 'vue';
 
-  const {
-    activeSubstep: wizardActiveSubstep,
-    navState,
-    statusMap,
-    disabledMap,
-  } = useWizardState();
+  const { activeSubstep: wizardActiveSubstep, statusMap } = useWizardState();
   const wizardDataStore = useWizardDataStore();
   const wizardStateStore = useWizardStateStore(pinia);
 
@@ -221,10 +220,10 @@
     const snapshot: ResumeWizardState = {
       activeStep: props.activeStep,
       activeSubstep: wizardActiveSubstep.value,
-      hiddenSteps: { ...navState.hiddenSteps },
-      hiddenSubsteps: { ...navState.hiddenSubsteps },
+      hiddenSteps: { ...wizardStateStore.navState.hiddenSteps },
+      hiddenSubsteps: { ...wizardStateStore.navState.hiddenSubsteps },
       statusMap: { ...statusMap },
-      disabledMap: { ...disabledMap },
+      disabledMap: { ...wizardStateStore.disabledMap },
     };
 
     latestHostWizardState.value = snapshot;
@@ -246,7 +245,8 @@
     const el = stepEls[surveyKey];
     if (el?.formioInstance?.data) {
       el.formioInstance.data.hostWizardState = JSON.stringify(snapshot);
-      captureStepData(surveyKey);
+      if (wizardStateStore.orchestrationMode !== 'active')
+        captureStepData(surveyKey);
     }
   }
 
@@ -462,14 +462,14 @@
       wizard: {
         activeSubstep: wizardActiveSubstep.value,
         navState: {
-          hiddenSteps: { ...navState.hiddenSteps },
-          hiddenSubsteps: { ...navState.hiddenSubsteps },
+          hiddenSteps: { ...wizardStateStore.navState.hiddenSteps },
+          hiddenSubsteps: { ...wizardStateStore.navState.hiddenSubsteps },
         },
         statusMap: { ...statusMap },
-        disabledMap: { ...disabledMap },
+        disabledMap: { ...wizardStateStore.disabledMap },
         stepSubmissionIds,
       },
-      steps: { ...wizardDataStore.stepData },
+      steps: wizardDataStore.getPersistedSteps(),
     };
   }
 
@@ -482,9 +482,11 @@
     if (props.submissionPublicId) {
       try {
         await waitForStepConfiguration();
+        if (unmounted) return;
         const allSteps = await chefsService.getAllStepData(
           props.submissionPublicId
         );
+        if (unmounted) return;
 
         for (const step of allSteps) {
           if (step.formId === '__wizard_state__') continue;
@@ -519,7 +521,7 @@
     }
 
     // Legacy fallback: hydrate from initialSubmissionData JSON blob.
-    if (!props.initialSubmissionData) return;
+    if (unmounted || !props.initialSubmissionData) return;
     try {
       const parsed = JSON.parse(
         props.initialSubmissionData
@@ -674,14 +676,31 @@
   function validateSubstep(substepKey: string): boolean {
     const parentStep = resolveParentStepKey(substepKey);
     if (!parentStep || parentStep !== props.activeStep) return true;
+    if (
+      wizardStateStore.orchestrationMode === 'active' &&
+      substepKey === 'form-full-review'
+    ) {
+      // This panel is validated by CHEFS against its rendered required
+      // answers. Generic Form.io input validation cannot mark it reviewed.
+      return statusMap[substepKey] === 'completed';
+    }
 
     const el = stepEls[parentStep];
     const formio = el?.formioInstance;
     if (!formio || typeof formio.checkValidity !== 'function') return true;
 
-    try {
+    const checkValidity = () => {
       const data = formio.submission?.data ?? formio.data ?? {};
-      const isValid = !!formio.checkValidity(data, true);
+      if (!formio.checkValidity(data, true)) return false;
+      if (wizardStateStore.isCompletionBlocked(substepKey)) {
+        // Next can run before Form.io emits the change for a new answer.
+        captureForNavigation();
+      }
+      return !wizardStateStore.isCompletionBlocked(substepKey);
+    };
+
+    try {
+      const isValid = checkValidity();
       window.wizardSetStepStatus?.(
         substepKey,
         isValid ? 'completed' : 'error',
@@ -690,10 +709,7 @@
       if (!isValid) {
         formio.once?.('change', () => {
           if (wizardActiveSubstep.value !== substepKey) return;
-          const stillValid = !!formio.checkValidity(
-            formio.submission?.data ?? formio.data ?? {},
-            true
-          );
+          const stillValid = checkValidity();
           window.wizardSetStepStatus?.(
             substepKey,
             stillValid ? 'completed' : 'error',
@@ -949,7 +965,7 @@
                 // Read fresh here (not captured before the deferred wait above)
                 // so a hydration fetch that finishes while we waited for the
                 // change event isn't missed.
-                const accumulated = wizardDataStore.accumulatedData;
+                const accumulated = formInjectionData();
                 if (Object.keys(accumulated).length > 0) {
                   mergeIntoFormData(el.formioInstance.data, accumulated);
                 }
@@ -1026,22 +1042,31 @@
 
       // Capture this step's own data into the shared store on every change.
       el.addEventListener('formio:change', (e: CustomEvent) => {
-        // Only capture and auto-save once the hydration grace period has
-        // elapsed.  During form initialisation the component fires change
-        // events with empty / default data — writing those back into
-        // wizardDataStore would overwrite the correctly hydrated values
-        // that were loaded from the API.
-        if (
+        if (unmounted) return;
+        const gateActive = wizardStateStore.orchestrationMode === 'active';
+        const canSave =
           rt.formReady &&
           autoSaveEnabled.value &&
           !props.readOnly &&
-          visitedSteps.has(stepKey)
-        ) {
+          (!gateActive || stepKey === props.activeStep) &&
+          visitedSteps.has(stepKey);
+        // New mode commits current form answers before autosave is enabled,
+        // once the form owns its hydrated keys. Ignore stale hidden forms.
+        const canCapture = gateActive
+          ? stepEls[stepKey] === el &&
+            stepKey === props.activeStep &&
+            hydrationDone.value &&
+            !props.readOnly &&
+            stepOwnedKeys[stepKey]
+          : canSave;
+        if (canCapture) {
           try {
-            captureStepData(stepKey, e.detail);
+            captureStepData(stepKey, gateActive ? undefined : e.detail);
           } catch {
             /* ignore */
           }
+        }
+        if (canSave) {
           markStepDirty(stepKey);
           scheduleAutoSave(stepKey);
 
@@ -1161,6 +1186,7 @@
       normalizeContainerCapture(stepKey, fallback);
       wizardDataStore.setStepData(stepKey, fallback);
     }
+    if (stepKey === props.activeStep) syncApplicantProjection(stepKey);
   }
 
   // ── Sync cross-step data into an already-loaded step ────────────────────────
@@ -1172,7 +1198,7 @@
     const ownKeys = stepOwnedKeys[stepKey];
     if (!el?.formioInstance?.data || !ownKeys) return;
     try {
-      const accumulated = wizardDataStore.accumulatedData;
+      const accumulated = formInjectionData();
       const injectedKeys =
         stepInjectedKeys[stepKey] ?? (stepInjectedKeys[stepKey] = new Set());
       let hasChanges = false;
@@ -1190,6 +1216,7 @@
       if (!hasChanges) return;
       // Re-run Form.io logic triggers so review-table scripts recompute using
       // freshly synced cross-step data.
+      syncApplicantProjection(stepKey);
       recalculateForm(el.formioInstance);
       // redraw() re-renders all components including fieldset legends, panel titles,
       // and HTML content components that use {{ data.xxx }} template expressions.
@@ -1197,6 +1224,54 @@
       el.formioInstance.redraw?.();
     } catch {
       /* ignore — non-critical */
+    }
+  }
+
+  function formInjectionData() {
+    const data = wizardDataStore.accumulatedData;
+    // Form.io mutates injected containers in place. In active mode those
+    // writes must not bypass the canonical capture and Gate pipeline.
+    return wizardStateStore.orchestrationMode === 'active'
+      ? (JSON.parse(JSON.stringify(data)) as typeof data)
+      : data;
+  }
+
+  function syncApplicantProjection(stepKey: string) {
+    const formio = stepEls[stepKey]?.formioInstance;
+    const data = formio?.data;
+    const projection = wizardStateStore.applicantProjection;
+    if (!data || !projection) return;
+    const { applicantName, applicantNameSelection } = projection;
+    if (applicantName !== undefined) data.applicantName = applicantName;
+    if (applicantNameSelection !== undefined) {
+      data.applicantNameSelection = applicantNameSelection;
+    }
+    const applicant = data.applicant;
+    if (!applicant) return;
+    if (stepKey === APPLICANT_STEP) {
+      // CHEFS calculates the local name from its radio. Clear the source
+      // before it can restore a removed applicant on the next change.
+      if (applicantNameSelection === '' && applicant.applicantNameSelection) {
+        formio.getComponent?.('applicantNameSelection')?.setValue?.('', {
+          noValidate: true,
+        });
+        applicant.applicantNameSelection = '';
+      }
+      return;
+    }
+    if (applicantName !== undefined) applicant.applicantName = applicantName;
+    if (applicantNameSelection !== undefined) {
+      applicant.applicantNameSelection = applicantNameSelection;
+    }
+  }
+
+  function captureForNavigation() {
+    if (
+      hydrationDone.value &&
+      !props.readOnly &&
+      stepOwnedKeys[props.activeStep]
+    ) {
+      captureStepData(props.activeStep);
     }
   }
 
@@ -1219,6 +1294,7 @@
         },
       });
       if (stepKey === props.activeStep) {
+        syncApplicantProjection(stepKey);
         recalculateForm(el.formioInstance);
         el.formioInstance.redraw?.();
       }
@@ -1262,13 +1338,18 @@
 
   // ── Submit handler ────────────────────────────────────────────────────────
   function handleSubmitDone(stepKey: string, e: CustomEvent) {
+    if (unmounted) return;
     const submission = e.detail?.submission;
     const newId: string | undefined = submission?.id ?? submission?._id;
     if (!newId) return;
     const rt = getRuntime(stepKey);
     rt.submissionId = newId;
 
-    captureStepData(stepKey);
+    if (
+      wizardStateStore.orchestrationMode !== 'active' ||
+      stepKey === props.activeStep
+    )
+      captureStepData(stepKey);
 
     emit('saved', stepKey, newId);
     emit('submitted', stepKey, newId);
@@ -1282,6 +1363,11 @@
   // whatever was entered during the grace period.
   function catchUpAutoSave(stepKey: string) {
     if (unmounted || props.readOnly || !visitedSteps.has(stepKey)) return;
+    if (
+      wizardStateStore.orchestrationMode === 'active' &&
+      stepKey !== props.activeStep
+    )
+      return;
     const rt = getRuntime(stepKey);
     if (!rt.formReady || !autoSaveEnabled.value) return;
     captureStepData(stepKey);
@@ -1327,10 +1413,12 @@
   }
 
   async function performAutoSave(stepKey: string, targetVersion: number) {
+    if (unmounted) return;
     const rt = getRuntime(stepKey);
 
     try {
-      captureStepData(stepKey);
+      if (wizardStateStore.orchestrationMode !== 'active')
+        captureStepData(stepKey);
 
       let submissionId = props.submissionPublicId;
       if (!submissionId) {
@@ -1340,6 +1428,7 @@
         submissionId = await waitForSubmissionId();
       }
 
+      if (unmounted) return;
       const stepPayload = wizardDataStore.getStepData(stepKey);
       await chefsService.upsertStepData(submissionId, stepKey, {
         formId: stepKey,
@@ -1381,6 +1470,11 @@
   ): Promise<void> {
     const parentStep = resolveParentStepKey(substepKey);
     if (!parentStep || props.readOnly) return Promise.resolve();
+    if (
+      wizardStateStore.orchestrationMode === 'active' &&
+      parentStep !== props.activeStep
+    )
+      return Promise.resolve();
     const sourceRoot = sourceStepKey
       ? resolveParentStepKey(sourceStepKey)
       : parentStep;
@@ -1479,6 +1573,37 @@
 
   let notifyPathwayBlocked = false;
 
+  watch(
+    [
+      () => wizardStateStore.applicantName,
+      () => wizardStateStore.applicantProjection?.applicantNameSelection,
+    ],
+    ([name, selection], [previous]) => {
+      if (unmounted || name === undefined) return;
+      if (props.activeStep !== APPLICANT_STEP) {
+        syncApplicantProjection(props.activeStep);
+      }
+      if (props.readOnly) return;
+      const raw = wizardDataStore.stepData[APPLICANT_STEP];
+      if (!raw) return;
+      const applicant = raw.applicant ?? raw;
+      const selectionCleared =
+        selection === '' && applicant.applicantNameSelection;
+      const persistedName = applicant.applicantName ?? raw.applicantName;
+      if (
+        !selectionCleared &&
+        (name === previous ||
+          (previous === undefined && name === persistedName))
+      )
+        return;
+      // The applicant form need not be mounted (or even visited this session).
+      visitedSteps.add(APPLICANT_STEP);
+      markStepDirty(APPLICANT_STEP);
+      if (autoSaveEnabled.value) scheduleAutoSave(APPLICANT_STEP);
+    },
+    { flush: 'sync' }
+  );
+
   /**
    * Writes the freshly built recipient list into every step that holds a
    * notifyPeople container (a step other than Notify can end up with its own
@@ -1559,7 +1684,8 @@
     () => props.activeStep,
     (newStep, oldStep) => {
       if (oldStep && oldStep !== newStep && autoSaveEnabled.value) {
-        captureStepData(oldStep);
+        if (wizardStateStore.orchestrationMode !== 'active')
+          captureStepData(oldStep);
         markStepDirty(oldStep);
         void enqueueStepSave(oldStep).catch(() => undefined);
       }
@@ -1612,9 +1738,9 @@
     [
       () => props.activeStep,
       wizardActiveSubstep,
-      navState,
+      () => wizardStateStore.navState,
       statusMap,
-      disabledMap,
+      () => wizardStateStore.disabledMap,
     ],
     () => {
       if (!autoSaveEnabled.value || props.readOnly) return;
@@ -1686,11 +1812,12 @@
     }
   }
 
-  defineExpose({ validateAllSteps, flushAllSteps });
+  defineExpose({ validateAllSteps, flushAllSteps, captureForNavigation });
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────
   onMounted(async () => {
     await hydrateFromPersistedPayload();
+    if (unmounted) return;
     hydrationDone.value = true;
     emit('hydration-complete');
     // Allow forms to settle after hydration before enabling auto-save.
@@ -1705,6 +1832,11 @@
       if (initializedSteps.has(props.activeStep)) {
         catchUpAutoSave(props.activeStep);
       }
+      if (
+        wizardStateStore.orchestrationMode === 'active' &&
+        getRuntime(APPLICANT_STEP).dirty
+      )
+        scheduleAutoSave(APPLICANT_STEP);
     }, 5000);
     window.wizardGoToField = goToField;
     window.wizardValidateStep = validateSubstep;
@@ -1759,7 +1891,10 @@
             }
           }
         }
-        return submissionData;
+        return applyApplicantProjection(
+          submissionData,
+          wizardStateStore.applicantProjection
+        );
       },
     });
 

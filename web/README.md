@@ -122,8 +122,11 @@ Current runtime config keys:
 
 - `environment`
 - `bceidRegisterUrl`
+- `wizard.orchestration.mode`: `off` (default, existing behavior), `shadow` (log comparisons without changing behavior), or `active` (the Gate controls wizard navigation rules and derived fields).
 
 The container startup scripts generate this file from runtime environment variables such as `APP_ENVIRONMENT` and `BCEID_REGISTER_URL`.
+
+For Docker Compose, set `WIZARD_ORCHESTRATION_MODE` in `docker/.env` (see [the template](../docker/.env.template)) and recreate the web container. For standalone web images, set the same environment variable at container startup or use the `WIZARD_ORCHESTRATION_MODE` build argument to set the image's default. An unset or invalid mode falls back to `off`.
 
 ## Building for Production
 

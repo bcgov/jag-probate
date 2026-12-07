@@ -2,13 +2,39 @@ import {
   getOrderedSubstepKeys,
   getVisibleSubstepKeys,
 } from '@/config/wizardSteps';
+import {
+  pathwayTargets,
+  type GateDecision,
+} from '@/config/wizardOrchestrationGate';
 import type {
   StepStatus,
   WizardNavState,
   WizardStep,
 } from '@/types/applicationStep';
 import { defineStore } from 'pinia';
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, shallowRef } from 'vue';
+import { useRuntimeConfigStore } from './RuntimeConfigStore';
+
+// The hashes cover normalized, log-safe snapshots (never applicant names).
+function snapshotHash(snapshot: unknown): string {
+  let hash = 2166136261;
+  for (const character of JSON.stringify(snapshot)) {
+    hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function overlayFlags(
+  legacy: Record<string, boolean>,
+  patch: Record<string, boolean>
+) {
+  const result = { ...legacy };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value) result[key] = true;
+    else delete result[key];
+  }
+  return result;
+}
 
 /**
  * Wizard sidebar state (visibility, status, clickability, active substep),
@@ -25,15 +51,73 @@ import { computed, reactive, ref } from 'vue';
  */
 export const useWizardStateStore = defineStore('wizardState', () => {
   const activeSubstep = ref('');
-  const navState = reactive<WizardNavState>({
+  const legacyNavState = reactive<WizardNavState>({
     hiddenSteps: {},
     hiddenSubsteps: {},
   });
   /** true = force visible, false = force hidden. */
   const substepVisibilityOverrides = reactive<Record<string, boolean>>({});
   const statusMap = reactive<Record<string, StepStatus>>({});
-  const disabledMap = reactive<Record<string, boolean>>({});
+  const legacyDisabledMap = reactive<Record<string, boolean>>({});
   const steps = ref<WizardStep[]>([]);
+  const runtime = useRuntimeConfigStore();
+  const orchestrationMode = computed(() => runtime.wizardOrchestrationMode);
+  const activeGateDecision = shallowRef<GateDecision | null>(null);
+  const completionBlocked = computed(() =>
+    orchestrationMode.value === 'active'
+      ? (activeGateDecision.value?.completionBlocked ?? [])
+      : []
+  );
+  const gateTopology = computed(() =>
+    orchestrationMode.value === 'active'
+      ? activeGateDecision.value?.topologyPatch
+      : undefined
+  );
+  const applicantProjection = computed<
+    GateDecision['derivedDataPatch'] | undefined
+  >((previous) => {
+    const next =
+      orchestrationMode.value === 'active'
+        ? activeGateDecision.value?.derivedDataPatch
+        : undefined;
+    return next?.applicantName === previous?.applicantName &&
+      next?.applicantNameSelection === previous?.applicantNameSelection
+      ? previous
+      : next;
+  });
+  const applicantName = computed(
+    () => applicantProjection.value?.applicantName
+  );
+  const navState = computed<WizardNavState>(() => {
+    const patch = gateTopology.value;
+    return patch
+      ? {
+          hiddenSteps: overlayFlags(
+            legacyNavState.hiddenSteps,
+            patch.hiddenSteps
+          ),
+          hiddenSubsteps: overlayFlags(
+            legacyNavState.hiddenSubsteps,
+            patch.hiddenSubsteps
+          ),
+        }
+      : legacyNavState;
+  });
+  const disabledMap = computed(() => {
+    const patch = gateTopology.value;
+    return patch
+      ? overlayFlags(legacyDisabledMap, patch.disabled)
+      : legacyDisabledMap;
+  });
+
+  let cycleId = 0;
+  let acceptedTopologyCycle = 0;
+  let acceptedDerivedCycle = 0;
+  let runs = 0;
+  let topologyMismatches = 0;
+  let derivedMismatches = 0;
+  let staleWrites = 0;
+  let suppressedWrites = 0;
   let pendingSeedMutations: Array<() => void> | null = [];
   /**
    * Bumped by every visibility mutation except init(). The primary sidebar
@@ -59,13 +143,184 @@ export const useWizardStateStore = defineStore('wizardState', () => {
   }
 
   function isStepHidden(stepKey: string): boolean {
-    return !!navState.hiddenSteps[stepKey];
+    return !!navState.value.hiddenSteps[stepKey];
+  }
+
+  function isLegacySubstepHidden(substepKey: string): boolean {
+    const override = substepVisibilityOverrides[substepKey];
+    if (override !== undefined) return !override;
+    return !!legacyNavState.hiddenSubsteps[substepKey];
   }
 
   function isSubstepHidden(substepKey: string): boolean {
-    const override = substepVisibilityOverrides[substepKey];
-    if (override !== undefined) return !override;
-    return !!navState.hiddenSubsteps[substepKey];
+    return (
+      gateTopology.value?.hiddenSubsteps[substepKey] ??
+      isLegacySubstepHidden(substepKey)
+    );
+  }
+
+  function isNavigable(substepKey: string): boolean {
+    const parent = parentOf(substepKey) ?? substepKey;
+    return (
+      orderedSubstepKeys.value.includes(substepKey) &&
+      !isStepHidden(parent) &&
+      !isSubstepHidden(substepKey) &&
+      !disabledMap.value[substepKey] &&
+      !disabledMap.value[parent]
+    );
+  }
+
+  function nearestNavigableSubstep(key: string): string | undefined {
+    const ordered = orderedSubstepKeys.value;
+    const index = ordered.indexOf(key);
+    return (
+      (index > 0 ? ordered.slice(0, index).reverse() : []).find(isNavigable) ??
+      ordered.find(isNavigable)
+    );
+  }
+
+  function nextGateCycle(): number {
+    return ++cycleId;
+  }
+
+  function auditGateWrite(domain: 'topology' | 'derivedData', keys: string[]) {
+    if (keys.length === 0) return;
+    suppressedWrites++;
+    console.debug('[wizard.finalGate.write-suppressed]', {
+      domain,
+      keys,
+      cycleId,
+      activeSource: 'gate',
+      suppressedWrites,
+    });
+  }
+
+  function applyGateDecision(
+    decision: GateDecision,
+    legacyApplicantName: unknown
+  ) {
+    if (
+      decision.mode !== orchestrationMode.value ||
+      decision.cycleId <= acceptedTopologyCycle ||
+      decision.cycleId <= acceptedDerivedCycle
+    ) {
+      console.debug('[wizard.finalGate.stale-write]', {
+        cycleId: decision.cycleId,
+        staleWrites: ++staleWrites,
+      });
+      return;
+    }
+    acceptedTopologyCycle = decision.cycleId;
+    acceptedDerivedCycle = decision.cycleId;
+
+    const topology = decision.topologyPatch;
+    const topologyDiff: {
+      family: string;
+      key: string;
+      legacy: boolean;
+      gate: boolean;
+      severity: 'critical' | 'warning';
+    }[] = [];
+    const legacySnapshot: unknown[] = [];
+    const gateSnapshot: unknown[] = [];
+    for (const [family, values, read] of [
+      [
+        'hiddenSteps',
+        topology.hiddenSteps,
+        (key: string) => !!legacyNavState.hiddenSteps[key],
+      ],
+      ['hiddenSubsteps', topology.hiddenSubsteps, isLegacySubstepHidden],
+      [
+        'disabled',
+        topology.disabled,
+        (key: string) => !!legacyDisabledMap[key],
+      ],
+    ] as const) {
+      for (const key of Object.keys(values).sort()) {
+        const legacy = read(key);
+        const gate = values[key];
+        legacySnapshot.push([family, key, legacy]);
+        gateSnapshot.push([family, key, gate]);
+        if (legacy !== gate) {
+          const parent = parentOf(key);
+          const hiddenParent =
+            parent &&
+            topology.hiddenSteps[parent] &&
+            legacyNavState.hiddenSteps[parent];
+          topologyDiff.push({
+            family,
+            key,
+            legacy,
+            gate,
+            severity: hiddenParent ? 'warning' : 'critical',
+          });
+        }
+      }
+    }
+    const legacyName = String(legacyApplicantName ?? '').trim();
+    const gateName = decision.derivedDataPatch.applicantName;
+    const derivedDiff =
+      gateName !== undefined && gateName !== legacyName
+        ? [
+            {
+              key: 'applicantName',
+              legacyPresent: !!legacyName,
+              gatePresent: !!gateName,
+              severity: 'critical',
+            },
+          ]
+        : [];
+    const completionDiff = decision.completionBlocked.filter(
+      (key) => statusMap[key] === 'completed'
+    );
+    runs++;
+    if (topologyDiff.length) topologyMismatches++;
+    if (derivedDiff.length) derivedMismatches++;
+    console.debug('[wizard.finalGate.decision]', {
+      cycleId: decision.cycleId,
+      trigger: decision.trigger,
+      mode: decision.mode,
+      activeSource: decision.mode === 'active' ? 'gate' : 'legacy',
+      hashes: {
+        topology: {
+          legacy: snapshotHash(legacySnapshot),
+          gate: snapshotHash(gateSnapshot),
+        },
+        derivedData: {
+          legacy: snapshotHash([!!legacyName, 'baseline']),
+          gate: snapshotHash([
+            !!gateName,
+            derivedDiff.length ? 'changed' : 'baseline',
+          ]),
+        },
+      },
+      topologyDiff,
+      derivedDiff,
+      completionDiff,
+      bansAfter: topology.bansAfter,
+      metrics: {
+        runs,
+        topologyMismatches,
+        derivedMismatches,
+        topologyMismatchRate: topologyMismatches / runs,
+        derivedMismatchRate: derivedMismatches / runs,
+        staleWrites,
+        suppressedWrites,
+        latencyMs: decision.latencyMs,
+      },
+    });
+
+    if (decision.mode !== 'active') return;
+    const previous = activeGateDecision.value?.topologyPatch;
+    const changed = JSON.stringify(previous) !== JSON.stringify(topology);
+    // Both domains read the same snapshot. No partially applied decision is
+    // observable, and identical topology retains its reference.
+    activeGateDecision.value =
+      changed || !previous
+        ? decision
+        : { ...decision, topologyPatch: previous };
+    invalidateBlockedCompletions();
+    if (changed) visibilityRevision.value++;
   }
 
   /** Visible substeps in config order. */
@@ -91,6 +346,18 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     update();
   }
 
+  function isCompletionBlocked(substepKey: string): boolean {
+    return completionBlocked.value.includes(substepKey);
+  }
+
+  // Reset completion, rather than hiding it: a replacement answer still
+  // needs to pass the form's validation before the substep is completed again.
+  function invalidateBlockedCompletions() {
+    for (const key of completionBlocked.value) {
+      if (statusMap[key] === 'completed') statusMap[key] = 'incomplete';
+    }
+  }
+
   /** Seeds state (initial load / resume). Leaves visibility overrides intact. */
   function init(
     initialStep: string,
@@ -101,11 +368,15 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     const pending = pendingSeedMutations;
     pendingSeedMutations = null;
     activeSubstep.value = initialStep;
-    replaceRecord(navState.hiddenSteps, initialNavState.hiddenSteps);
-    replaceRecord(navState.hiddenSubsteps, initialNavState.hiddenSubsteps);
+    replaceRecord(legacyNavState.hiddenSteps, initialNavState.hiddenSteps);
+    replaceRecord(
+      legacyNavState.hiddenSubsteps,
+      initialNavState.hiddenSubsteps
+    );
     replaceRecord(statusMap, initialStatusMap);
-    replaceRecord(disabledMap, initialDisabledMap);
+    replaceRecord(legacyDisabledMap, initialDisabledMap);
     pending?.forEach((update) => update());
+    invalidateBlockedCompletions();
   }
 
   // ── Step config + deferred calls ──────────────────────────────────────────
@@ -141,29 +412,40 @@ export const useWizardStateStore = defineStore('wizardState', () => {
 
   function setStepStatus(substepKey: string, status: StepStatus | null) {
     mutate(() => {
-      if (status) statusMap[substepKey] = status;
-      else delete statusMap[substepKey];
+      if (status) {
+        statusMap[substepKey] =
+          status === 'completed' && isCompletionBlocked(substepKey)
+            ? 'incomplete'
+            : status;
+      } else delete statusMap[substepKey];
     });
   }
 
   function setAllStatuses(map: Record<string, StepStatus>) {
     const snapshot = { ...map };
-    mutate(() => replaceRecord(statusMap, snapshot));
+    mutate(() => {
+      replaceRecord(statusMap, snapshot);
+      invalidateBlockedCompletions();
+    });
   }
 
   function setStepVisibility(stepKey: string, isVisible: boolean) {
+    if (gateTopology.value?.hiddenSteps[stepKey] === isVisible)
+      auditGateWrite('topology', [stepKey]);
     mutate(() => {
-      if (isVisible) delete navState.hiddenSteps[stepKey];
-      else navState.hiddenSteps[stepKey] = true;
+      if (isVisible) delete legacyNavState.hiddenSteps[stepKey];
+      else legacyNavState.hiddenSteps[stepKey] = true;
     });
     visibilityRevision.value++;
   }
 
   /** Writes the persisted layer only (dev controls / legacy direct use). */
   function setSubstepVisibility(substepKey: string, isVisible: boolean) {
+    if (gateTopology.value?.hiddenSubsteps[substepKey] === isVisible)
+      auditGateWrite('topology', [substepKey]);
     mutate(() => {
-      if (isVisible) delete navState.hiddenSubsteps[substepKey];
-      else navState.hiddenSubsteps[substepKey] = true;
+      if (isVisible) delete legacyNavState.hiddenSubsteps[substepKey];
+      else legacyNavState.hiddenSubsteps[substepKey] = true;
     });
     visibilityRevision.value++;
   }
@@ -177,17 +459,19 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     substepKey: string,
     isVisible: boolean
   ) {
-    const persistedHidden = !!navState.hiddenSubsteps[substepKey];
+    const persistedHidden = !!legacyNavState.hiddenSubsteps[substepKey];
     if (
       substepVisibilityOverrides[substepKey] === isVisible &&
       persistedHidden === !isVisible
     ) {
       return;
     }
+    if (gateTopology.value?.hiddenSubsteps[substepKey] === isVisible)
+      auditGateWrite('topology', [substepKey]);
     mutate(() => {
       substepVisibilityOverrides[substepKey] = isVisible;
-      if (isVisible) delete navState.hiddenSubsteps[substepKey];
-      else navState.hiddenSubsteps[substepKey] = true;
+      if (isVisible) delete legacyNavState.hiddenSubsteps[substepKey];
+      else legacyNavState.hiddenSubsteps[substepKey] = true;
     });
     visibilityRevision.value++;
   }
@@ -200,17 +484,32 @@ export const useWizardStateStore = defineStore('wizardState', () => {
   function setAllVisibility(nextState: WizardNavState) {
     const hiddenSteps = { ...nextState.hiddenSteps };
     const hiddenSubsteps = { ...nextState.hiddenSubsteps };
+    const patch = gateTopology.value;
+    if (patch) {
+      auditGateWrite('topology', [
+        ...new Set([
+          ...Object.keys(patch.hiddenSteps).filter(
+            (key) => !!hiddenSteps[key] !== patch.hiddenSteps[key]
+          ),
+          ...Object.keys(patch.hiddenSubsteps).filter(
+            (key) => !!hiddenSubsteps[key] !== patch.hiddenSubsteps[key]
+          ),
+        ]),
+      ]);
+    }
     mutate(() => {
-      replaceRecord(navState.hiddenSteps, hiddenSteps);
-      replaceRecord(navState.hiddenSubsteps, hiddenSubsteps);
+      replaceRecord(legacyNavState.hiddenSteps, hiddenSteps);
+      replaceRecord(legacyNavState.hiddenSubsteps, hiddenSubsteps);
     });
     visibilityRevision.value++;
   }
 
   function setStepClickable(stepKey: string, isClickable: boolean) {
+    if (gateTopology.value?.disabled[stepKey] === isClickable)
+      auditGateWrite('topology', [stepKey]);
     mutate(() => {
-      if (isClickable) delete disabledMap[stepKey];
-      else disabledMap[stepKey] = true;
+      if (isClickable) delete legacyDisabledMap[stepKey];
+      else legacyDisabledMap[stepKey] = true;
     });
   }
 
@@ -224,29 +523,17 @@ export const useWizardStateStore = defineStore('wizardState', () => {
    */
   function banPathwayAfter(stepKey: string, isBanned: boolean) {
     const update = () => {
-      const ordered = orderedSubstepKeys.value;
-      // A substep key bans from its own position; a top-level step key falls
-      // back to its final child so the whole step stays usable.
-      let lastIdx = ordered.indexOf(stepKey);
-      if (lastIdx === -1) {
-        ordered.forEach((key, i) => {
-          if (parentOf(key) === stepKey) lastIdx = i;
-        });
-      }
-      if (lastIdx === -1) return;
-
-      const laterKeys = ordered.slice(lastIdx + 1);
-      // Later siblings share the cutoff's parent — banning that parent would
-      // disable the step the caller is still on.
-      const cutoffParentKey = parentOf(stepKey) ?? stepKey;
-      const laterStepKeys = new Set(
-        laterKeys
-          .map((key) => parentOf(key) ?? key)
-          .filter((key) => key !== cutoffParentKey)
+      const targets = pathwayTargets(steps.value, stepKey);
+      auditGateWrite(
+        'topology',
+        targets.filter((key) => {
+          const owned = gateTopology.value?.disabled[key];
+          return owned !== undefined && owned !== isBanned;
+        })
       );
-      for (const key of [...laterKeys, ...laterStepKeys]) {
-        if (isBanned) disabledMap[key] = true;
-        else delete disabledMap[key];
+      for (const key of targets) {
+        if (isBanned) legacyDisabledMap[key] = true;
+        else delete legacyDisabledMap[key];
       }
     };
     pendingSeedMutations?.push(update);
@@ -272,6 +559,8 @@ export const useWizardStateStore = defineStore('wizardState', () => {
 
   /** Full reset (new session / tests). */
   function reset() {
+    activeGateDecision.value = null;
+    acceptedTopologyCycle = acceptedDerivedCycle = cycleId;
     pendingSeedMutations = null;
     init('', { hiddenSteps: {}, hiddenSubsteps: {} }, {}, {});
     pendingSeedMutations = [];
@@ -279,6 +568,12 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     pendingUntilConfig.splice(0);
     steps.value = [];
     visibilityRevision.value = 0;
+    runs =
+      topologyMismatches =
+      derivedMismatches =
+      staleWrites =
+      suppressedWrites =
+        0;
   }
 
   return {
@@ -287,6 +582,9 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     substepVisibilityOverrides,
     statusMap,
     disabledMap,
+    applicantName,
+    applicantProjection,
+    orchestrationMode,
     steps,
     visibilityRevision,
     configReady,
@@ -295,6 +593,12 @@ export const useWizardStateStore = defineStore('wizardState', () => {
     parentOf,
     isStepHidden,
     isSubstepHidden,
+    isNavigable,
+    isCompletionBlocked,
+    nearestNavigableSubstep,
+    nextGateCycle,
+    applyGateDecision,
+    auditGateWrite,
     init,
     setSteps,
     setStepStatus,

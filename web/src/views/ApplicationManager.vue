@@ -11,6 +11,7 @@
         :steps="wizardSteps"
         :initial-step="wizardStateStore.activeSubstep"
         :survey-step-key="surveyStepKey"
+        :capture-for-navigation="captureForNavigation"
         @navigate="onNavigate"
       />
     </div>
@@ -125,6 +126,7 @@
           <ApplicationStepSidebar
             :steps="wizardSteps"
             :survey-step-key="surveyStepKey"
+            :capture-for-navigation="captureForNavigation"
             :register-bridge="false"
             @navigate="onMobileNavigate"
           />
@@ -163,7 +165,12 @@
   } from '@/config/wizardSteps';
   import type ChefsService from '@/services/ChefsService';
   import { logoutAndRedirect } from '@/services/logout';
-  import { useAuthStore, useLayoutStore, useWizardStateStore } from '@/stores';
+  import {
+    useAuthStore,
+    useLayoutStore,
+    useWizardDataStore,
+    useWizardStateStore,
+  } from '@/stores';
   import { pinia } from '@/stores/pinia';
   import type {
     StepStatus,
@@ -198,6 +205,7 @@
     hiddenSubsteps: {},
   });
   const wizardStateStore = useWizardStateStore(pinia);
+  const wizardDataStore = useWizardDataStore(pinia);
   let resumedState: ResumeWizardState | null = null;
   let hydrationComplete = false;
   let disposed = false;
@@ -306,6 +314,7 @@
     layoutStore.closeMobileNav();
     globalThis.removeEventListener('keydown', handleDevToggleKeydown);
     clearTimeout(devToggleArmedTimer);
+    wizardDataStore.reset();
     wizardStateStore.reset();
   });
   /** Resolve the top-level form key from either a step key or substep key. */
@@ -317,8 +326,14 @@
     activeStep.value = stepKey;
   }
 
+  function captureForNavigation() {
+    stepFormViewerRef.value?.captureForNavigation?.();
+  }
+
   function onSurveyComplete() {
     if (activeStep.value !== surveyStepKey.value) return;
+    if (wizardStateStore.orchestrationMode === 'active') captureForNavigation();
+    wizardDataStore.runGate('navigation');
     activeStep.value = firstWizardStepKey.value;
   }
 
@@ -342,11 +357,25 @@
       (state?.statusMap ?? {}) as Record<string, StepStatus>,
       state?.disabledMap ?? {}
     );
+    wizardDataStore.startGate();
     activeStep.value =
       state?.activeStep ||
       (submissionPublicId.value
         ? firstWizardStepKey.value
         : surveyStepKey.value);
+    if (
+      wizardStateStore.orchestrationMode === 'active' &&
+      activeStep.value !== surveyStepKey.value &&
+      !wizardStateStore.isNavigable(wizardStateStore.activeSubstep)
+    ) {
+      const fallback = wizardStateStore.nearestNavigableSubstep(
+        wizardStateStore.activeSubstep
+      );
+      if (fallback) {
+        wizardStateStore.activeSubstep = fallback;
+        activeStep.value = fallback;
+      }
+    }
   }
 
   function onResumeWizardState(state: ResumeWizardState) {
@@ -357,7 +386,8 @@
 
   function onMobileNavigate(stepKey: string) {
     activeStep.value = stepKey;
-    sidebarRef.value?.updateSidebar?.(stepKey);
+    if (wizardStateStore.orchestrationMode !== 'active')
+      sidebarRef.value?.updateSidebar?.(stepKey);
     layoutStore.closeMobileNav();
   }
 

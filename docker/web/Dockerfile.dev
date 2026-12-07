@@ -5,6 +5,7 @@ ARG WEB_SRC=./web
 FROM registry.access.redhat.com/ubi9/nodejs-${NODE_VERSION}
 ARG WEB_SRC
 ARG VITE_PORT
+ARG WIZARD_ORCHESTRATION_MODE=off
 
 WORKDIR /opt/app-root/src
 
@@ -23,6 +24,7 @@ COPY ./docker/web/generate-runtime-config.sh /opt/app-root/src/
 RUN chmod +x /opt/app-root/src/dev-entrypoint.sh /opt/app-root/src/generate-runtime-config.sh
 
 ENV VITE_PORT=${VITE_PORT}
+ENV WIZARD_ORCHESTRATION_MODE=${WIZARD_ORCHESTRATION_MODE}
 
 EXPOSE ${VITE_PORT}
 
