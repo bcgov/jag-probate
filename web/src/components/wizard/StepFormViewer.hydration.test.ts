@@ -1,8 +1,11 @@
 import { initWizardState } from '@/composables/useWizardState';
+import { pinia } from '@/stores/pinia';
+import { useRuntimeConfigStore } from '@/stores/RuntimeConfigStore';
 import { useWizardDataStore } from '@/stores/WizardDataStore';
+import { useWizardStateStore } from '@/stores/WizardStateStore';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import StepFormViewer from './StepFormViewer.vue';
 
 /**
@@ -146,15 +149,189 @@ describe('StepFormViewer cross-step hydration on resume', () => {
     app.mount(host);
   }
 
-  async function getFakeFilingElement(): Promise<FakeChefsFormViewer> {
+  async function getFakeFilingElement(
+    formKey?: string
+  ): Promise<FakeChefsFormViewer> {
     for (let i = 0; i < 50; i++) {
-      const el = host.querySelector('chefs-form-viewer');
+      const selector = formKey ? `[form-id="formid-${formKey}"]` : '';
+      const el = host.querySelector(`chefs-form-viewer${selector}`);
       if (el) return el as FakeChefsFormViewer;
       await nextTick();
       await Promise.resolve();
     }
     throw new Error('chefs-form-viewer element was never created');
   }
+
+  it.each(['unvisited', 'already visited'] as const)(
+    'clears a removed applicant when Step 4 is %s',
+    async (visit) => {
+      const runtime = useRuntimeConfigStore(pinia);
+      const state = useWizardStateStore(pinia);
+      const data = useWizardDataStore(pinia);
+      runtime.wizardOrchestrationMode = 'active';
+      vi.spyOn(console, 'debug').mockImplementation(() => {});
+      const related = 'form-related-people';
+      const applicant = 'form-applicant';
+      const applicantInfo = 'form-applicant-information';
+      const upsertStepData = vi
+        .fn<
+          (
+            submissionId: string,
+            stepKey: string,
+            payload: { data: string }
+          ) => Promise<void>
+        >()
+        .mockResolvedValue(undefined);
+      const chefsService = {
+        ...makeChefsService(async () => [
+          {
+            formId: related,
+            data: JSON.stringify({
+              spouse: {
+                spouseExists: 'yes',
+                spouseData: [
+                  {
+                    spouseName: 'Selected Person',
+                    spouseIsAlive: 'yes',
+                    spouseIsAdult: 'yes',
+                    spouseIsCompetent: 'yes',
+                  },
+                ],
+              },
+            }),
+          },
+          {
+            formId: applicant,
+            data: JSON.stringify({
+              applicant: {
+                applicantNameSelection: 'Selected Person',
+                applicantName: 'Selected Person',
+              },
+            }),
+          },
+        ]),
+        upsertStepData,
+      };
+      try {
+        state.setSteps([
+          {
+            key: related,
+            number: 3,
+            title: 'Related people',
+            defaultSubstep: 'form-spouse',
+            substeps: [{ key: 'form-spouse', label: 'Spouse' }],
+          },
+          {
+            key: applicant,
+            number: 4,
+            title: 'Applicant',
+            defaultSubstep: applicantInfo,
+            substeps: [
+              { key: applicantInfo, label: 'Information About Applicant' },
+            ],
+          },
+        ]);
+        state.setStepStatus(applicantInfo, 'completed');
+        const activeStep = ref(
+          visit === 'already visited' ? applicant : related
+        );
+        const viewer = ref<InstanceType<typeof StepFormViewer> | null>(null);
+        app = createApp({
+          render: () =>
+            h(StepFormViewer, {
+              ref: viewer,
+              activeStep: activeStep.value,
+              stepKeys: ['survey', related, applicant],
+              substepToStepMap: {
+                [applicantInfo]: applicant,
+                'form-spouse': related,
+              },
+              surveyStepKey: 'survey',
+              submissionPublicId: 'sub-123',
+              onHydrationComplete: data.startGate,
+            }),
+        });
+        app.use(pinia);
+        app.config.warnHandler = () => {};
+        app.provide('chefsService', chefsService);
+        app.provide('reportService', {});
+        app.provide('courtLocationService', undefined);
+        app.mount(host);
+        let applicantForm: FakeFormioInstance | undefined;
+        let calculateApplicantName: ReturnType<typeof vi.fn> | undefined;
+        if (visit === 'already visited') {
+          const applicantEl = await getFakeFilingElement(applicant);
+          applicantForm = applicantEl.formioInstance;
+          const fields = (applicantForm.data.applicant = {
+            applicantNameSelection: '',
+            applicantName: '',
+          });
+          calculateApplicantName = vi.fn(() => {
+            fields.applicantName = fields.applicantNameSelection;
+          });
+          applicantForm.on('change', calculateApplicantName);
+          applicantEl.dispatchEvent(new CustomEvent('formio:ready'));
+          expect(fields.applicantName).toBe('Selected Person');
+          activeStep.value = related;
+        }
+        const el = await getFakeFilingElement(related);
+        el.formioInstance.data.spouse = {};
+        el.dispatchEvent(new CustomEvent('formio:ready'));
+        await nextTick();
+        await Promise.resolve();
+        expect(data.accumulatedData.applicantName).toBe('Selected Person');
+
+        el.formioInstance.data.spouse = { spouseExists: 'no', spouseData: [] };
+        el.dispatchEvent(new CustomEvent('formio:change'));
+        expect(data.accumulatedData.applicantName).toBe('');
+        expect(state.statusMap[applicantInfo]).toBe('incomplete');
+        await viewer.value!.flushAllSteps();
+
+        const payload = upsertStepData.mock.calls.find(
+          ([, key]) => key === applicant
+        )?.[2];
+        expect(payload && JSON.parse(payload.data)).toMatchObject({
+          applicant: {
+            applicantNameSelection: '',
+            applicantName: '',
+          },
+        });
+        const surveyPayload = upsertStepData.mock.calls.find(
+          ([, key]) => key === 'survey'
+        )?.[2];
+        expect(
+          surveyPayload &&
+            JSON.parse(JSON.parse(surveyPayload.data).hostWizardState)
+        ).toMatchObject({
+          statusMap: { [applicantInfo]: 'incomplete' },
+        });
+        if (applicantForm) {
+          calculateApplicantName?.mockClear();
+          activeStep.value = applicant;
+          await nextTick();
+          expect(calculateApplicantName).toHaveBeenCalled();
+          expect(applicantForm.data.applicant).toMatchObject({
+            applicantNameSelection: '',
+            applicantName: '',
+          });
+          expect(window.wizardValidateStep?.(applicantInfo)).toBe(false);
+          // Validate a fresh choice before Form.io emits its change event.
+          applicantForm.data.applicant.applicantNameSelection = '__other__';
+          applicantForm.data.applicant.applicantOtherName = 'New Applicant';
+          expect(window.wizardValidateStep?.(applicantInfo)).toBe(true);
+          expect(data.accumulatedData.applicantName).toBe('New Applicant');
+        } else {
+          expect(chefsService.getAuthToken).not.toHaveBeenCalledWith(applicant);
+        }
+      } finally {
+        app?.unmount();
+        app = null;
+        data.reset();
+        state.reset();
+        runtime.wizardOrchestrationMode = 'off';
+      }
+    }
+  );
 
   it('hydrates existing container objects before child calculations run', async () => {
     mountViewer(

@@ -72,6 +72,7 @@ declare global {
       isVisible: boolean,
       sourceStepKey?: string
     ) => void;
+    wizardIsSubstepVisible?: (substepKey: string) => boolean;
     wizardSetAllVisibility?: (
       nextState: WizardNavState,
       sourceStepKey?: string

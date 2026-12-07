@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import type { GateMode } from '@/config/wizardOrchestrationGate';
 
 const DEFAULT_ENVIRONMENT = 'dev';
 const DEFAULT_BCEID_REGISTER_URL =
@@ -10,12 +11,14 @@ interface RuntimeConfigFile {
   bceidRegisterUrl?: string;
   ENVIRONMENT?: string;
   BCEID_REGISTER_URL?: string;
+  wizard?: { orchestration?: { mode?: unknown } };
 }
 
 export const useRuntimeConfigStore = defineStore('RuntimeConfigStore', () => {
   const environment = ref<string>(DEFAULT_ENVIRONMENT);
   const bceidRegisterUrl = ref<string>(DEFAULT_BCEID_REGISTER_URL);
   const isLoaded = ref(false);
+  const wizardOrchestrationMode = ref<GateMode>('off');
 
   async function loadConfig() {
     try {
@@ -28,6 +31,9 @@ export const useRuntimeConfigStore = defineStore('RuntimeConfigStore', () => {
       }
 
       const config = (await response.json()) as RuntimeConfigFile;
+      const mode = config.wizard?.orchestration?.mode;
+      wizardOrchestrationMode.value =
+        mode === 'shadow' || mode === 'active' ? mode : 'off';
 
       environment.value =
         config.environment?.trim() ||
@@ -41,6 +47,7 @@ export const useRuntimeConfigStore = defineStore('RuntimeConfigStore', () => {
       console.warn('Could not load runtime config, using defaults', error);
       environment.value = DEFAULT_ENVIRONMENT;
       bceidRegisterUrl.value = DEFAULT_BCEID_REGISTER_URL;
+      wizardOrchestrationMode.value = 'off';
     } finally {
       isLoaded.value = true;
     }
@@ -75,6 +82,7 @@ export const useRuntimeConfigStore = defineStore('RuntimeConfigStore', () => {
     bceidRegisterUrl,
     isLoaded,
     environmentLabel,
+    wizardOrchestrationMode,
     loadConfig,
   };
 });

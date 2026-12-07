@@ -1,6 +1,8 @@
 import { initWizardState, useWizardState } from '@/composables/useWizardState';
 import type { WizardStep } from '@/types/applicationStep';
 import { pinia } from '@/stores/pinia';
+import { useRuntimeConfigStore } from '@/stores/RuntimeConfigStore';
+import { useWizardDataStore } from '@/stores/WizardDataStore';
 import { useWizardStateStore } from '@/stores/WizardStateStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, ref } from 'vue';
@@ -490,5 +492,58 @@ describe('ApplicationStepSidebar', () => {
     expect(store.orderedSubstepKeys).toEqual(['other']);
     app.unmount();
     host.remove();
+  });
+
+  it('checks freshly committed data before accepting a bridge jump in active mode', () => {
+    const config = useRuntimeConfigStore(pinia);
+    const state = useWizardStateStore(pinia);
+    const data = useWizardDataStore(pinia);
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    config.wizardOrchestrationMode = 'active';
+    const steps = [
+      ['form-related-people', 'form-spouse'],
+      ['form-applicant', 'form-applicant-information'],
+    ].map(([key, child], number) => ({
+      key,
+      number,
+      title: key,
+      defaultSubstep: child,
+      substeps: [{ key: child, label: child }],
+    }));
+    state.setSteps(steps);
+    data.setStepData('form-testamentary-docs', {
+      HaveYouLookedForDeceasedWillWellYN: 'yes',
+      willExists: 'no',
+    });
+    data.startGate();
+    let spouseComplete = 'no';
+    const onNavigate = vi.fn();
+    const app = createApp(ApplicationStepSidebar, {
+      steps,
+      initialStep: 'form-spouse',
+      onNavigate,
+      captureForNavigation: () =>
+        data.setStepData('form-related-people', {
+          spouse: { spouseCompleted2: spouseComplete },
+        }),
+    });
+    app.config.warnHandler = () => {};
+    try {
+      app.mount(document.createElement('div'));
+      expect(state.isNavigable('form-applicant-information')).toBe(true);
+      window.wizardUpdateSidebar?.('form-applicant-information', 'form-spouse');
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(state.isNavigable('form-applicant-information')).toBe(false);
+
+      spouseComplete = 'yes';
+      window.wizardNavigateNext?.('form-spouse');
+      expect(onNavigate).toHaveBeenCalledWith('form-applicant-information');
+    } finally {
+      app.unmount();
+      config.wizardOrchestrationMode = 'off';
+      data.reset();
+      state.reset();
+      debug.mockRestore();
+    }
   });
 });

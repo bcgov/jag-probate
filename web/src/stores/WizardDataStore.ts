@@ -1,5 +1,13 @@
+import {
+  APPLICANT_STEP,
+  applyApplicantProjection,
+  computeGateDecision,
+  definedApplicantFields,
+  type GateTrigger,
+} from '@/config/wizardOrchestrationGate';
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useWizardStateStore } from './WizardStateStore';
 
 /**
  * Keys that are managed by the Vue wizard layer and should NOT be propagated
@@ -29,6 +37,8 @@ const WIZARD_MANAGED_KEYS = new Set([
 export const useWizardDataStore = defineStore('wizardData', () => {
   /** Raw data captured from each step's CHEFS form instance. */
   const stepData = ref<Record<string, Record<string, any>>>({});
+  const wizardState = useWizardStateStore();
+  let gateReady = false;
 
   /**
    * Flat merged model across all steps.
@@ -41,7 +51,7 @@ export const useWizardDataStore = defineStore('wizardData', () => {
    *   exposed flat, since normalizeContainerCapture() strips their flat
    *   alias before saving, and other steps expect the flat key on inject.
    */
-  const accumulatedData = computed<Record<string, any>>(() => {
+  const legacyAccumulatedData = computed<Record<string, any>>(() => {
     const result: Record<string, any> = {};
     const origin: Record<string, { step: string; nested: boolean }> = {};
 
@@ -81,6 +91,51 @@ export const useWizardDataStore = defineStore('wizardData', () => {
     return result;
   });
 
+  const accumulatedData = computed(() =>
+    applyApplicantProjection(
+      legacyAccumulatedData.value,
+      wizardState.applicantProjection
+    )
+  );
+
+  function runGate(trigger: GateTrigger) {
+    const mode = wizardState.orchestrationMode;
+    if (!gateReady || !wizardState.configReady || mode === 'off') return;
+    const data = legacyAccumulatedData.value;
+    const decision = computeGateDecision(
+      {
+        data,
+        steps: wizardState.steps,
+        snapshots: stepData.value,
+        status: wizardState.statusMap,
+      },
+      { cycleId: wizardState.nextGateCycle(), trigger, mode }
+    );
+    wizardState.applyGateDecision(
+      decision,
+      data.applicant?.applicantName ?? data.applicantName
+    );
+    const raw = stepData.value[APPLICANT_STEP];
+    if (
+      mode === 'active' &&
+      decision.derivedDataPatch.applicantNameSelection === '' &&
+      (raw?.applicant ?? raw)?.applicantNameSelection
+    ) {
+      // Commit the reset so re-adding a person does not revive a selection.
+      stepData.value[APPLICANT_STEP] = getStepData(APPLICANT_STEP);
+    }
+  }
+
+  function startGate() {
+    gateReady = true;
+    runGate('hydration');
+  }
+
+  watch(
+    () => wizardState.statusMap['form-full-review'],
+    () => runGate('review')
+  );
+
   /**
    * Keys other steps currently hold, both top-level and as container
    * children (the same shape accumulatedData exposes flat). A step must not
@@ -100,26 +155,67 @@ export const useWizardDataStore = defineStore('wizardData', () => {
    * Call this on every `formio:change` event.
    */
   function setStepData(stepKey: string, data: Record<string, any>): void {
-    // Shallow-copy so mutations to the CHEFS object don't silently corrupt the store.
-    stepData.value[stepKey] = { ...data };
+    const name = wizardState.applicantName;
+    if (gateReady && name !== undefined) {
+      const legacy = data.applicant?.applicantName ?? data.applicantName;
+      if (legacy !== undefined && legacy !== name) {
+        wizardState.auditGateWrite('derivedData', ['applicantName']);
+      }
+    }
+    // The Gate consumes committed snapshots, never a live Form.io object
+    // that can change in an inactive form between capture and navigation.
+    stepData.value[stepKey] =
+      wizardState.orchestrationMode === 'active'
+        ? JSON.parse(JSON.stringify(data))
+        : { ...data };
+    runGate('canonical-data');
   }
 
   /** Returns the last-captured data for a step, or an empty object. */
   function getStepData(stepKey: string): Record<string, any> {
-    return stepData.value[stepKey] ?? {};
+    const raw = stepData.value[stepKey];
+    if (!raw) return {};
+    const projection = wizardState.applicantProjection;
+    if (!projection) return raw;
+    const fields = definedApplicantFields(projection);
+    if (stepKey === APPLICANT_STEP && !raw.applicant)
+      return { ...raw, ...fields };
+
+    const next = { ...raw };
+    if (raw.applicant) next.applicant = { ...raw.applicant };
+    for (const [key, value] of Object.entries(fields)) {
+      if (key in raw) next[key] = value;
+      if (
+        next.applicant &&
+        (stepKey === APPLICANT_STEP || key in next.applicant)
+      ) {
+        next.applicant[key] = value;
+      }
+    }
+    return next;
+  }
+
+  function getPersistedSteps() {
+    return Object.fromEntries(
+      Object.keys(stepData.value).map((key) => [key, getStepData(key)])
+    );
   }
 
   /** Clear all captured data (e.g. on logout or new application). */
   function reset(): void {
+    gateReady = false;
     stepData.value = {};
   }
 
   return {
     stepData,
     accumulatedData,
+    startGate,
+    runGate,
     keysHeldByOtherSteps,
     setStepData,
     getStepData,
+    getPersistedSteps,
     reset,
   };
 });

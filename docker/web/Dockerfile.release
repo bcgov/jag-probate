@@ -88,6 +88,8 @@ RUN npm run build
 ###################################################################################
 FROM runtime
 ARG VUE_ON_NGINX_SRC
+ARG WIZARD_ORCHESTRATION_MODE=off
+ENV WIZARD_ORCHESTRATION_MODE=${WIZARD_ORCHESTRATION_MODE}
 
 # Copy the build artifacts from the 'builder' image
 # to the distribution folder on the runtime image.

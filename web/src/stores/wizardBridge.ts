@@ -1,5 +1,7 @@
 import type { Pinia } from 'pinia';
+import { watch } from 'vue';
 import { pinia as appPinia } from './pinia';
+import { useRuntimeConfigStore } from './RuntimeConfigStore';
 import { useWizardStateStore } from './WizardStateStore';
 
 /**
@@ -31,6 +33,7 @@ const MAX_QUEUED_NAV_CALLS = 50;
 
 let installedPinia: Pinia | null = null;
 let navHandlers: WizardNavigationHandlers | null = null;
+let stopVisibilityShim: (() => void) | undefined;
 const navQueue: QueuedNavCall[] = [];
 
 function store() {
@@ -78,6 +81,22 @@ export function installWizardBridge(pinia: Pinia = appPinia): void {
   if (installedPinia) return;
   installedPinia = pinia;
 
+  const runtime = useRuntimeConfigStore(pinia);
+  stopVisibilityShim = watch(
+    () => runtime.wizardOrchestrationMode,
+    (mode) => {
+      // The old review script falls back to DOM checks when this API is absent.
+      // Leave that behavior alone while legacy is authoritative.
+      if (mode === 'active') {
+        window.wizardIsSubstepVisible = (key) =>
+          store().visibleSubstepsOrdered.includes(key);
+      } else {
+        delete window.wizardIsSubstepVisible;
+      }
+    },
+    { immediate: true, flush: 'sync' }
+  );
+
   window.wizardUpdateSidebar = (stepKey, sourceStepKey) =>
     dispatchNavCall({ kind: 'update', stepKey, source: sourceStepKey });
   window.wizardNavigateNext = (sourceStepKey) =>
@@ -122,6 +141,8 @@ export function installWizardBridge(pinia: Pinia = appPinia): void {
 
 /** Test helper: removes the bridge and clears queued calls/handlers. */
 export function uninstallWizardBridgeForTests(): void {
+  stopVisibilityShim?.();
+  stopVisibilityShim = undefined;
   installedPinia = null;
   navHandlers = null;
   navQueue.splice(0);
@@ -133,6 +154,7 @@ export function uninstallWizardBridgeForTests(): void {
     'wizardSetAllStatuses',
     'wizardSetStepVisibility',
     'wizardSetSubstepVisibility',
+    'wizardIsSubstepVisible',
     'wizardSetAllVisibility',
     'wizardSetStepClickable',
     'wizardBanPathway',
